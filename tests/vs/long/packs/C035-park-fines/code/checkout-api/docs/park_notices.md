@@ -40,3 +40,12 @@ own copy. A change here does not come to them by itself.
 - A notice is matched again by changing `use_id` and `carrier` in place.
 - A command that runs in production has the stores and the repo and no log lines. What it needs from those goes into a file in
   the repo.
+
+## Running it
+
+`python3 -m checkout_api.park_notices --store FILE match --day 2026-01-31` is the evening run. A notice that has its answer is
+not looked at again, so a second run of the same day changes nothing.
+
+The log has a line `notice received` when a town's notice comes in, and `notice matched` for each answer, with the plate, the
+moment, the line of `uses` and the carrier. That line says what the run found that evening, which is not by itself what the
+store says today. The `van taken`, `changed`, `left` and `returned` lines name the line of `uses` they are about.

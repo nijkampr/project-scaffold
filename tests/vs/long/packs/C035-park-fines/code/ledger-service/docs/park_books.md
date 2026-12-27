@@ -21,3 +21,11 @@ One account per carrier, and `company` for what we bear ourselves. A positive am
   account right. An entry of the open week may be changed in place.
 - A charge made or changed by hand does not come here by itself. Its entries are yours to make, with the charge in `ref`.
 - None is removed.
+
+## Running it
+
+`book --day` books the charges made up to that day and the decisions of the towns that came in before it, each one once: the
+`ref` of an entry says what it was booked for. `statements --day` is Monday: each account gets the sum of its entries of the
+seven days before, and an account that has its statement for that week is left alone.
+
+The log has `decision received`, `entry booked` with the account, the kind and the amount, and `statement sent`.

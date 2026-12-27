@@ -10,3 +10,9 @@ same way as a fine (`park_recharge.md`): to who had the van.
 ## Putting a charge right
 
 A pass charge is on no statement until the end of the quarter and is changed in place.
+
+## Running it
+
+`charge --day` takes the passes of the days before that have no charge. The carrier of the round comes with the pass in
+`driven_by`: the run does not look up the rounds itself. The log has `pass charged` with the charge, the pass, the carrier and
+the amount.

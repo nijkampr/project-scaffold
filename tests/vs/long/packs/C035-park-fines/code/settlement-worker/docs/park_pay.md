@@ -13,3 +13,11 @@ notice, and the whole fine after that.
 - A `sent` payment has left. What a town still gets for that notice is a new line of the kind `rest`, `open`, for the
   difference. Its amount and that of the first together are what the town is owed. Money a town got too much we do not ask back.
 - None is removed.
+
+## Running it
+
+`pay --day` takes the notices that came in before that day and have no payment. `send --day` is the transfer, on Tuesday and
+Thursday: every `open` payment goes out.
+
+The log has `payment made` for each payment, with the notice, the town and the amount. For a transfer it has one line,
+`transfer sent`, with how many payments went and their sum, not which ones; the store has the day each one was sent.

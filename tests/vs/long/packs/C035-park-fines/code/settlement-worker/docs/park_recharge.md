@@ -18,3 +18,11 @@ when no round had the van, and then it is our own cost.
   whoever should have had it.
 - The books have each charge and do not see a change of one by themselves: put their entries right too.
 - None is removed.
+
+## Running it
+
+`charge --day` takes the fines that came in before that day and have no charge, so a night that was missed is caught up by
+the next one. `bill --day` is Monday morning and puts the open charges on the statements.
+
+The log has `notice taken over` as each matched notice arrives, with the plate and the `driven_by` it came with, `charge made`
+for each charge with who it is for and the fee, and `charge billed` when it goes on a statement.

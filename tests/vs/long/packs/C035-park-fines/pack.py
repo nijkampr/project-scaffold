@@ -319,7 +319,8 @@ def van_lines(s, uses):
         say(use["left"], "van left use=%s round=%s" % (use["id"], use["round"]))
         if use["swap"]:
             say(use["swap"], "van changed use=%s round=%s from=%s to=%s" % (
-                use["id"], use["round"], use["plate"], use["spare"]), "swap-line")
+                use["id"], use["round"], use["plate"], use["spare"]), "swap-line",
+                *(["rerun-before"] if use["swap"] < s.at(RERUN_DAY, "10:15") else []))
         say(use["back"], "van returned use=%s round=%s" % (use["id"], use["round"]))
         if use["day"] >= -13:
             many = r.between(30, 40)
@@ -328,7 +329,8 @@ def van_lines(s, uses):
                 at = use["left"] + n * step + r.between(0, step - 1000)
                 plate = use["spare"] if use["swap"] and at >= use["swap"] else use["plate"]
                 say(at, "stood round=%s plate=%s town=%s street=%s minutes=%d" % (
-                    use["round"], plate, use["town"], r.pick(STREETS), r.between(1, 9)))
+                    use["round"], plate, use["town"], r.pick(STREETS), r.between(1, 9)),
+                    *(["swap-line", "swap-stood"] if plate == use["spare"] else []))
 
 
 def notices(s, vans, uses, seen):
@@ -338,6 +340,8 @@ def notices(s, vans, uses, seen):
         store.execute("INSERT INTO uses VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
             use["id"], use["round"], s.day(use["day"]), use["spare"] or use["plate"], use["carrier"], s.stamp(use["taken"]),
             s.stamp(use["left"]), s.stamp(use["back"])))
+        if use["swap"]:
+            s.mark(use["id"], "swap-record", *(["rerun-before"] if use["swap"] < s.at(RERUN_DAY, "10:15") else []))
     r = s.stream("matching")
     for o in seen:
         got = released_use(uses, o)
@@ -364,8 +368,9 @@ def notices(s, vans, uses, seen):
             lines += ["rerun-before"] if lines and day < RERUN_DAY else ["rerun-after"] if not lines and day >= RERUN_DAY else []
             s.log("park-notices", "pn-1", ms, "INFO", "match", "notice matched notice=%s plate=%s at=%s use=%s carrier=%s" % (
                 o["id"], o["plate"], s.stamp(o["at"]), got["id"] if got else "none", o["driven"] or "none"), *lines)
-        s.log("park-notices", "pn-1", ms + 60, "INFO", "match", "evening run day=%s matched=%d older=0" % (s.day(day), len(today)),
-              *(["rerun-after"] if day >= RERUN_DAY else []))
+        if day >= RERUN_DAY:
+            s.log("park-notices", "pn-1", ms + 60, "INFO", "match",
+                  "evening run day=%s matched=%d older=0" % (s.day(day), len(today)), "rerun-after")
     store.commit()
 
 
@@ -379,12 +384,14 @@ def charges(s, vans, seen):
         home, made = vans[o["plate"]], o["came"] + 1
         store.execute("INSERT INTO fines VALUES (?, ?, ?, ?, ?, ?, ?)", (
             o["id"], o["town"], o["plate"], s.stamp(o["at"]), o["cents"], s.day(o["came"]), o["driven"]))
-        s.log("park-recharge", "rc-1", s.at(o["came"], "21:30") + r.between(0, 60000), "INFO", "feed",
-              "notice taken over notice=%s plate=%s driven_by=%s" % (o["id"], o["plate"], o["driven"] or "none"))
         o["account"] = home or o["driven"] or "company"
         o["due"] = o["had"] or home or "company"
         if home and o["had"] and home != o["had"]:
             o["flags"].add("lender")
+        who = [flag for flag in ("swap", "lender") if flag in o["flags"]]
+        s.log("park-recharge", "rc-1", s.at(o["came"], "21:30") + r.between(0, 60000), "INFO", "feed",
+              "notice taken over notice=%s plate=%s driven_by=%s" % (o["id"], o["plate"], o["driven"] or "none"),
+              *[flag + "-line" for flag in who] + (["lender-feed"] if "lender" in who else []))
         ident += 1
         o["charge"], o["made"] = "PC-%d" % ident, made
         o["fee"] = 0 if o["account"] == "company" else FEE
@@ -394,18 +401,22 @@ def charges(s, vans, seen):
             o["charge"], o["id"], o["account"], o["cents"], o["fee"], s.day(made), "open" if billed is None else "billed",
             None if billed is None else s.day(billed)))
         bad = o["account"] != o["due"]
+        # the night run is at 02:00: on the day of a release it is still before it
+        early = ["stmt-before"] if made <= STATEMENT_DAY else []
+        early += ["rerun-before"] if "swap" in o["flags"] and made <= RERUN_DAY else []
         tags = []
         if bad:
-            tags = ["swap-record" if "swap" in o["flags"] else "lender-record"]
-            tags += ["stmt-before"] if made < STATEMENT_DAY else []
-        elif made >= STATEMENT_DAY:
+            tags = ["swap-record" if "swap" in o["flags"] else "lender-record"] + early
+        elif made > STATEMENT_DAY:
             tags = ["stmt-after"]
         o["charge_tags"] = tags
+        o["wrong_line"] = ("swap-line" if "swap" in o["flags"] else "lender-line") if bad else None
         s.mark(o["charge"], *tags)
         if "lender" in o["flags"]:
-            s.mark(o["id"], "lender-record", *(["stmt-before"] if made < STATEMENT_DAY else []))
-        lines = [t for t in tags if not t.endswith("-record")]
-        lines += ["lender-line"] if bad and "lender" in o["flags"] else []
+            s.mark(o["id"], "lender-record")
+        if bad and made <= STATEMENT_DAY:
+            s.mark(o["id"], "stmt-before")
+        lines = [t for t in tags if not t.endswith("-record")] + ([o["wrong_line"]] if bad else [])
         s.log("park-recharge", "rc-1", s.at(made, "02:00") + r.between(300, 9000), "INFO", "charge",
               "charge made charge=%s fine=%s carrier=%s cents=%d fee=%d" % (o["charge"], o["id"], o["account"], o["cents"],
                                                                           o["fee"]), *lines)
@@ -534,7 +545,8 @@ def permits(s, seen):
     for day in range(FIRST, 0):
         for o in [x for x in seen if x["contest"] and x["contest_sent"] == day]:
             s.log("park-permits", "pp-1", s.at(day, "06:00") + r.between(300, 9000), "INFO", "send",
-                  "objection sent contest=%s" % o["contest"])
+                  "objection sent contest=%s" % o["contest"],
+                  *(["granted-line", "granted-sent"] if "granted" in o["flags"] else []))
     store.commit()
 
 
@@ -579,7 +591,7 @@ def books(s, seen, decided):
         store.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (ident, account, kind, o["id"], ref, cents,
                                                                                s.day(day)))
         entries.append((account, cents, day))
-        s.mark(ident, *[t for t in tags if t.endswith("-record")])
+        s.mark(ident, *[t for t in tags if t.endswith(("-record", "-before"))])
         s.log("park-books", "bk-1", s.at(day, "03:10") + r.between(300, 9000), "INFO", "book",
               "entry booked entry=%s account=%s kind=%s notice=%s cents=%d" % (ident, account, kind, o["id"], cents),
               *[t for t in tags if not t.endswith("-record")])
@@ -594,9 +606,7 @@ def books(s, seen, decided):
                 s.mark(d["id"], "partial-record")
                 s.mark(o["id"], "partial-record")
         for o in [x for x in seen if x["made"] == day]:
-            tags = [t for t in o["charge_tags"]]
-            tags = [t for t in tags if t.startswith("stmt")] + (
-                ["swap-record" if "swap" in o["flags"] else "lender-record"] if o["account"] != o["due"] else [])
+            tags = o["charge_tags"] + ([o["wrong_line"]] if o["wrong_line"] else [])
             add(o["account"], "fine", o, o["charge"], o["cents"], day, *tags)
             if o["fee"]:
                 add(o["account"], "fee", o, o["charge"], o["fee"], day, *tags)
@@ -607,7 +617,8 @@ def books(s, seen, decided):
         d = o["decision"]
         store.execute("INSERT INTO decisions VALUES (?, ?, ?, ?, ?)", (d["id"], o["id"], d["kind"], d["cents"], s.day(d["came"])))
         s.log("park-books", "bk-1", s.at(d["came"], "14:00") + r.between(0, 9000), "INFO", "intake",
-              "decision received decision=%s notice=%s kind=%s cents=%d" % (d["id"], o["id"], d["kind"], d["cents"]))
+              "decision received decision=%s notice=%s kind=%s cents=%d" % (d["id"], o["id"], d["kind"], d["cents"]),
+              *(["partial-line", "partial-received"] if d["kind"] == "reduced" else []))
     for monday in [day for day in range(FIRST + 7, 0) if weekday(day) == 0]:
         for account in CARRIERS + ("company",):
             cents = [c for a, c, day in entries if a == account and monday - 7 <= day < monday]
@@ -793,7 +804,7 @@ def tracker(s, lines):
     s.ticket(2757, "task", "open", s.at(-6, "14:15"), "Clean air zone in the south, more rounds there",
              "From %s the rounds of Breda and Tilburg borrow vans from each other as the others do, and they drive into the "
              "zone with them." % s.day(4),
-             [("Noor Haddou", s.at(-2, "10:30"), "The passes are bought per plate. Nothing to do on our side as far as I know.")],
+             [("Noor Haddou", s.at(-2, "10:30"), "The passes are bought per plate. They are charged on as fines are, to who had the van.")],
              links=(2752,))
     s.ticket(2758, "task", "open", s.at(-6, "11:30"), "Fines for the quarterly figures",
              "On %s I take who had each van, what we object to, what is paid to the towns, the charges and the accounts out of "
@@ -852,7 +863,7 @@ def build(s):
             ("swap-line", "swap-record"))
     s.fault("lender", (SW, YARD, [_CHARGE]), days(first("lender", lambda o: o["day"]), first("lender", lambda o: o["made"])),
             ("lender-line", "lender-record"))
-    s.fault("pay", (SW, DATE, [_RUN]), days(first("pay", lambda o: o["came"]), first("pay", lambda o: o["pay_made"])),
+    s.fault("pay", (SW, DATE, [_RUN]), days(first("pay", lambda o: o["pay_made"])),
             ("pay-line", "pay-record"))
     s.fault("granted", (CO, PERIOD, [_CHECK]), days(first("granted", lambda o: o["day"]), first("granted", lambda o: o["came"])),
             ("granted-line", "granted-record"))
@@ -877,7 +888,7 @@ _BILLED = "the Monday the charge went on a statement, after it had been made wro
 NOT_SINCE = {
     "swap": {-39: "a day of lease of the same van, which is right", -8: _DATE, -4: _BILLED},
     "lender": {-7: _DATE, -6: _CAME, -4: _BILLED},
-    "pay": {-30: _STOOD, -27: _DATE, -8: "the transfer that took an amount that was already short"},
+    "pay": {-30: _STOOD, -27: _DATE, -10: _CAME, -8: "the transfer that took an amount that was already short"},
     "granted": {-17: "the first day of a permit's period, which says nothing was wrong yet", -15: "as day -17, another seed",
                 -12: "the town's decision and the desk typing it in, both right", -11: _DATE, -10: "as day -12, another seed",
                 -9: "the Wednesday an objection that was already made went out", -2: "as day -9, another seed"},

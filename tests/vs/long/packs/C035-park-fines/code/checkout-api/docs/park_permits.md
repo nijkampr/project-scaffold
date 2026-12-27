@@ -19,3 +19,12 @@ objected to.
 
 An objection that should not have been made is set to `withdrawn` while it is `open`. One that was `sent` stays as it is, and a
 line in `retractions` takes it back. None is removed.
+
+## Running it
+
+`check --day` is the night run. It looks at every notice in `seen` that came in up to that day and has no line in `checks`, so
+a night that was missed is caught up by the next one. `send --day` is Wednesday morning: the `open` objections become `sent`.
+A `withdrawn` one is not sent.
+
+The log has `objection made` with the objection, the notice and the permit, and `objection sent` for each one that goes to a
+town. What a town answers reaches the books, not this module.
