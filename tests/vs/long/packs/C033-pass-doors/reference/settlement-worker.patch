@@ -17,12 +17,14 @@ diff --git a/docs/pass_renewals.md b/docs/pass_renewals.md
 index 7dc7efc..de351f9 100644
 --- a/docs/pass_renewals.md
 +++ b/docs/pass_renewals.md
-@@ -11,5 +11,6 @@ included.
+@@ -11,7 +11,8 @@ included.
  - A renewal that failed is tried again the next nights until its period is paid, four times at most.
  - With `pay_now` on, a member whose renewal failed can pay at once: that settles the renewal. The period it buys
 -  begins on the day it is paid, so nobody pays for days he had no pass. The failed one is not tried again then.
 +  begins on the day it is paid, so nobody pays for days he had no pass. The failed one is not tried again then, though the period
 +  that was paid begins later than the one that failed.
+   It begins then also when the old period still has days to run: those days are not paid back, in `paybacks`
+   or anywhere else.
  
  ## Putting a charge right
 diff --git a/docs/pass_surcharge.md b/docs/pass_surcharge.md

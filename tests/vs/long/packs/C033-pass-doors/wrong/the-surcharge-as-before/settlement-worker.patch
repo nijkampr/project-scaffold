@@ -14,7 +14,7 @@ index 61c03bd..57af8e2 100644
  
  ## Putting a refund right
 diff --git a/docs/pass_renewals.md b/docs/pass_renewals.md
-index 7dc7efc..de351f9 100644
+index a79d356..61aeb60 100644
 --- a/docs/pass_renewals.md
 +++ b/docs/pass_renewals.md
 @@ -11,5 +11,6 @@ included.
@@ -23,8 +23,8 @@ index 7dc7efc..de351f9 100644
 -  begins on the day it is paid, so nobody pays for days he had no pass. The failed one is not tried again then.
 +  begins on the day it is paid, so nobody pays for days he had no pass. The failed one is not tried again then, though the period
 +  that was paid begins later than the one that failed.
- 
- ## Putting a charge right
+   It begins then also when the old period still has days to run: those days are not paid back, in `paybacks`
+   or anywhere else.
 diff --git a/settlement_worker/pass_refunds/run.py b/settlement_worker/pass_refunds/run.py
 index 102d94e..9d4f29e 100644
 --- a/settlement_worker/pass_refunds/run.py

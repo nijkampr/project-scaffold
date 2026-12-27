@@ -242,6 +242,8 @@ COMMITS = [
         ("docs/pass_renewals.md", "\n## Putting a charge right\n",
          "- With `pay_now` on, a member whose renewal failed can pay at once: that settles the renewal. The period it buys\n"
          "  begins on the day it is paid, so nobody pays for days he had no pass. The failed one is not tried again then.\n"
+         "  It begins then also when the old period still has days to run: those days are not paid back, in `paybacks`\n"
+         "  or anywhere else.\n"
          "\n## Putting a charge right\n"),
         ("tests/test_pass_renewals.py", "    def test_a_cancelled_pass_is_not_charged",
          "    def test_paying_at_once_starts_today(self):\n"
@@ -294,6 +296,7 @@ OTHER_HOURS = ("06:00", "07:00")  # the transfer of the refunds, and the stateme
 
 AHEAD_DAY, HOUSE_DAY, PAY_DAY, BANK_DAY, LEAD_DAY, CALL_DAY, MIN_DAY, RETRY_DAY = -11, -10, -9, -8, -7, -6, -5, -4
 FIRST_ORDER, FIRST_NIGHT, FEE, SHARE = -20, -44, 200, 200
+FIRST_SATURDAY, SURCHARGE = -6, 100  # the day before the hand-out's week
 PRICES = {"month": 799, "year": 7999}
 LENGTH = {"month": 30, "year": 365}
 SHOPS = ("assen", "breda", "delft", "gouda", "venlo", "zwolle")
@@ -320,6 +323,7 @@ class World:
         self.notes, self.charges, self.paybacks, self.paid, self.cancels, self.refunds = {}, {}, {}, {}, {}, {}
         self.incoming, self.entries, self.funds, self.moves, self.counts, self.holders = [], {}, {}, [], {}, {}
         self.statements, self.events, self.of, self.paid_of = [], {}, {}, {}
+        self.surcharges, self.odd_surcharges = {}, set()
         r = s.stream("numbers")
         self.pass_no, self.charge_no = r.between(30000, 32000), r.between(510000, 530000)
         self.entry_no, self.order_no = r.between(810000, 830000), r.between(2100000, 2400000)
@@ -379,7 +383,8 @@ class World:
                          "state": "paid", "made": day, "answered": day})
         self.pay(self.charges[charge])
         self.log("pass-sales", "psl-1", ms + 3, "sell", "pass sold pass=%s member=%s plan=%s screen=%s basket=%s" % (
-            ident, member, plan, screen, basket or "-"))
+            ident, member, plan, screen, basket or "-"),
+                 *(["sale:" + basket, "bare"] if screen == "basket" else []))
         self.log("pass-checkout", "pck-1", ms + 40, "take", "pass taken pass=%s member=%s plan=%s from=%s until=%s screen=%s "
                  "basket=%s" % (ident, member, plan, self.s.day(day), self.s.day(until), screen, basket or "-"),
                  *(["sale:" + basket] if screen == "basket" else []))
@@ -407,7 +412,8 @@ class World:
         self.passes[ident]["joined"].append(member)
         self.log("pass-sales", "psl-1", ms, "sell", "household joined member=%s pass=%s" % (member, ident),
                  "join:" + member)
-        self.log("pass-checkout", "pck-1", ms + 30, "take", "member joined member=%s pass=%s" % (member, ident))
+        self.log("pass-checkout", "pck-1", ms + 30, "take", "member joined member=%s pass=%s" % (member, ident),
+                 "join:" + member, "bare")
 
     # -- orders ------------------------------------------------------------------------------------
 
@@ -452,10 +458,10 @@ class World:
         if row["pass"] and kind != "delivered":
             self.moves.append((kind, row["id"], row["shop"], row["day"], ms))
             self.log("pass-usage", "pus-1", ms + 60, "feed", "move taken kind=%s order=%s shop=%s day=%s" % (
-                kind, row["id"], row["shop"], self.s.day(row["day"])))
+                kind, row["id"], row["shop"], self.s.day(row["day"])), "order:" + row["id"], "bare")
         if kind != "delivered" and row["day"] >= -13:
             self.log("pass-surcharge", "psu-1", ms + 90, "feed", "order heard kind=%s order=%s day=%s" % (
-                kind, row["id"], self.s.day(row["day"])))
+                kind, row["id"], self.s.day(row["day"])), "order:" + row["id"], "bare")
 
     def call_off(self, ident, ms):
         row = self.orders[ident]
@@ -470,7 +476,7 @@ class World:
         if row["state"] != "placed":
             return
         row["state"] = "delivered"
-        self.log("pass-checkout", "pck-2", ms, "take", "order delivered order=%s" % ident)
+        self.log("pass-checkout", "pck-2", ms, "take", "order delivered order=%s" % ident, "order:" + ident, "bare")
         self.tell(row, "delivered", ms + 100)
 
     # -- renewals, refunds -------------------------------------------------------------------------
@@ -498,7 +504,7 @@ class World:
             until = row["to"] if keep["cancel"] is None else min(row["to"], keep["cancel"])
             self.periods[ident].append({"from": row["from"], "until": until, "bought": ms})
             self.log("pass-checkout", "pck-1", ms + 200, "take", "pass renewed pass=%s from=%s until=%s" % (
-                ident, self.s.day(row["from"]), self.s.day(row["to"])))
+                ident, self.s.day(row["from"]), self.s.day(row["to"])), "charge:" + charge, "bare")
 
     def outcome(self, ident, day, r):
         """What the bank says of a charge of this night."""
@@ -594,10 +600,12 @@ class World:
         for p in self.periods[ident]:
             p["until"] = min(p["until"], day)
         self.cancels[ident] = day
-        self.log("pass-renewals", "prn-1", ms, "cancel", "pass stopped pass=%s day=%s" % (ident, self.s.day(day)))
+        self.log("pass-renewals", "prn-1", ms, "cancel", "pass stopped pass=%s day=%s" % (ident, self.s.day(day)),
+                 "cancel:" + ident, "bare")
         self.log("pass-refunds", "prf-1", ms + 50, "run", "cancel taken pass=%s day=%s" % (ident, self.s.day(day)),
                  "cancel:" + ident)
-        self.log("pass-checkout", "pck-1", ms + 90, "take", "pass cancelled pass=%s day=%s" % (ident, self.s.day(day)))
+        self.log("pass-checkout", "pck-1", ms + 90, "take", "pass cancelled pass=%s day=%s" % (ident, self.s.day(day)),
+                 "cancel:" + ident, "bare")
 
     def unused(self, c, day):
         days = c["to"] - c["from"] + 1
@@ -671,6 +679,27 @@ class World:
             self.counts[day] = free
             self.log("pass-usage", "pus-1", ms, "count", "day counted day=%s free=%d" % (self.s.day(day), free))
 
+    def surcharge_night(self, day):
+        """02:40, for the deliveries of the day after. As released: a pass counts by the day of delivery."""
+        due = day + 1
+        if due < FIRST_SATURDAY or weekday(due) != 5:
+            return
+        ms = self.s.at(day, "02:40") + self.s.stream("surcharge", day).between(300, 3000)
+        for ident, o in sorted(self.orders.items()):
+            if o["day"] != due or o["state"] == "cancelled":
+                continue
+            shared = self.household.get(o["member"])
+            passes = [p for p in (self.holders.get(o["member"]), shared and shared[0]) if p]
+            waived = any(p["bought"] <= o["ms"] and p["from"] <= due <= p["until"]
+                         for i in passes for p in self.periods[i])
+            if waived != covered(self, o):
+                self.odd_surcharges.add(ident)
+            if not waived:
+                self.surcharges[ident] = (ident, SURCHARGE, self.s.day(due))
+                ms += 7
+                self.log("pass-surcharge", "psu-1", ms, "charge", "surcharge made order=%s cents=%d day=%s" % (
+                    ident, SURCHARGE, self.s.day(due)), "order:" + ident, "bare")
+
     def payout_night(self, day):
         ms = self.s.at(day, "04:00") + self.s.stream("payout", day).between(300, 3000)
         for order, row in sorted(self.givebacks.items()):
@@ -711,6 +740,7 @@ def play(s):
         if day > FIRST_NIGHT:
             w.renew_night(day)
             w.refund_night(day)
+            w.surcharge_night(day)
             if day >= FIRST_ORDER:
                 w.book_night(day)
                 w.payout_night(day)
@@ -908,6 +938,7 @@ def stores(w):
     extra.executemany("INSERT INTO household VALUES (?, ?)", [(m, i) for m, (i, _) in w.household.items()])
     extra.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?)", [
         (o["id"], o["member"], s.stamp(o["ms"]), day(o["day"]), o["state"]) for o in w.orders.values() if o["day"] >= -6])
+    extra.executemany("INSERT INTO surcharges VALUES (?, ?, ?)", [row for _, row in sorted(w.surcharges.items())])
     for conn in (check, renewals, refunds, books, usage, extra):
         conn.commit()
 
@@ -1013,7 +1044,8 @@ def complaints(w, found, full):
         o = next(o for o in rows if clean(o) and test(o) and (
             spoiled_orders.get(o["id"]) == {fault} if fault else o["id"] not in spoiled_orders and o["member"] not in bad_members)
             and not (o["member"] in bad_members and w.holders.get(o["member"]) in spoiled_passes)
-            and o["id"] not in w.givebacks and not o["staff"])
+            and o["id"] not in w.givebacks and not o["staff"]
+            and o["id"] not in w.odd_surcharges)
         used_members.add(o["member"])
         return o
 
@@ -1123,7 +1155,7 @@ def build(s):
     tracker(s, w, lines, settled)
     releases(s)
     sheets(s, w)
-    truths(s, w, found, lines, full)
+    truths(s, w, lines, full)
 
 
 def sheets(s, w):
@@ -1189,10 +1221,10 @@ def tracker(s, w, lines, settled):
              "On %s I take the fees, the charges, the refunds and the books of the shops out of the stores, as they stand then. "
              "What a member still has to get, or a shop has or has not on its account, ends up in the figures that way."
              % s.day(5))
-    s.ticket(2738, "task", "open", s.at(-7, "10:10"), "The surcharge of Saturdays starts",
-             "A delivery on a Saturday costs 1.00 more from %s on. Pass holders do not pay it." % s.day(8),
-             [("Mirela Dobre", s.at(-2, "11:20"), "The job is there since February and the day is set. Nothing to change on our "
-               "side as far as I know.")])
+    s.ticket(2738, "task", "open", s.at(-9, "10:10"), "The surcharge of Saturdays starts",
+             "A delivery on a Saturday costs 1.00 more from %s on. Pass holders do not pay it." % s.day(FIRST_SATURDAY),
+             [("Mirela Dobre", s.at(-2, "11:20"), "It ran for the first time last Saturday. The job is there since February, "
+               "nothing to change on our side as far as I know.")])
     s.ticket(2739, "task", "done", s.at(-3, "13:00"), "What was given back from the desk",
              "Customers who could not wait. It is all in the stores under my name, please do not give it twice.",
              [("Sanne de Wit", s.at(-1, "15:30"), "Fees of %s. Renewals paid twice: %s. Refunds that were short: %s. Noor took "
@@ -1231,13 +1263,13 @@ def releases(s):
             (("pass-checkout",), "call_off", True, CALL_DAY, "Mirela Dobre", "HB-2732"),
             (("pass-checkout",), "minimum_cents", 2500, MIN_DAY, "Mirela Dobre", "HB-2736"),
             (("pass-renewals",), "bank_retries", True, RETRY_DAY, "Sander Kuipers", "HB-2735"),
-            (("pass-surcharge",), "first_day", s.day(8), -7, "Sander Kuipers", "HB-2738")):
+            (("pass-surcharge",), "first_day", s.day(FIRST_SATURDAY), -7, "Sander Kuipers", "HB-2738")):
         for job in jobs:
             for env, before in (("staging", 3), ("prod", 0)):
                 s.setting(job, env, s.at(day - before, "00:10"), key, value, who, why)
 
 
-def truths(s, w, found, lines, full):
+def truths(s, w, lines, found):
     """The key: what each fault spoiled, the days, the false leads and what is behind each report."""
     row = lambda name, *idents: [s.mark(ident, name + "-row") for ident in idents]
     for name, rows in found.items():
@@ -1274,6 +1306,9 @@ def truths(s, w, found, lines, full):
             fee = tuple("not-minimum" for t in more if t in ("ahead", "basket"))
             early = tuple("before-minimum" for t in more if t in ("ahead", "basket") and entry[0] < s.at(MIN_DAY))
             extra = tuple(t + "-log" for t in more) + fee + early
+            if "bare" in tags:  # evidence of the fault, it shows nothing about a suspicion
+                lines_of[number] = entry[:4] + (tags + tuple(t + "-log" for t in more) + tuple(t + "-more" for t in more),)
+                continue
             if any(t in ("paynow",) for t in more):
                 extra += ("not-bank",)
             if "tried-again" in tags:
@@ -1291,8 +1326,8 @@ def truths(s, w, found, lines, full):
         return [s.day(value) for value in sorted(set(values)) if value <= 0]
 
     # from everything the fault ever spoiled: what the desk settled since was wrong first
-    since = {name: days(min(v[0] for v in rows.values()), min(v[1] for v in rows.values())) for name, rows in full.items()}
-    s.truth["spoiled"] = full
+    since = {name: days(min(v[0] for v in rows.values()), min(v[1] for v in rows.values())) for name, rows in found.items()}
+    s.truth["spoiled"] = found
     paths = {"ahead": (CO, LASTDAY, [_FEE]), "basket": (CO, LATER, [_TAKE]), "paynow": (SW, PAYNOW, [_RUN, _NOW]),
              "refund": (SW, PERIOD, [_REF]), "household": (LS, NEVER, [_BOOK]), "calledoff": (LS, PLACED, [_BOOK])}
     for name, cause in paths.items():
@@ -1380,11 +1415,12 @@ TRAIL = [
 _BOUGHT = "when a pass in these records was bought or one of its periods began: the sale was right"
 _ENDS = "the last day of a pass or period in these records, or a day a pass was cancelled: nothing went wrong then"
 _EARLIER = "an earlier order of the same member or pass in the copy another job holds: it was handled right"
-_COPY = "where the surcharge's copy of the orders begins, which holds only deliveries of the last days"
+_COPY = "the first Saturday of the surcharge, where the rows of its job begin"
 _JOINED = "households were switched on and members joined: no order of theirs was left unbooked that day"
 _JOINED_OK = "a member joined a household, and her order of that day was charged right"
 _PLACED = "when the first of these orders was placed: its share was right until the order was called off"
 _FAILED = "the first day of the period whose renewal failed: a failed card is no fault"
+_DESK = "when the desk settled one of these by hand: it had gone wrong before that day"
 _PRESSED = "a member paid a failed renewal at once, which was right: the old period was charged again the night after"
 
 
@@ -1393,10 +1429,10 @@ def _not(*groups):
 
 
 NOT_SINCE = {
-    "ahead": _not((_COPY, (-6,)), (_EARLIER, (-20, -18,)), (_JOINED_OK, (-10,))),
-    "basket": _not((_COPY, (-7, -6,)), (_EARLIER, (-20, -18,))),
+    "ahead": _not((_COPY, (-6,)), (_DESK, (-2,)), (_EARLIER, (-20, -18,)), (_JOINED_OK, (-10,))),
+    "basket": _not((_COPY, (-7, -6,)), (_DESK, (-2,)), (_EARLIER, (-20, -18,))),
     "calledoff": _not((_BOUGHT, (-370, -356,)), (_ENDS, (-45, -13, -5, -3, -2,)), (_PLACED, (-10, -9,))),
     "household": _not((_BOUGHT, (-369,)), (_COPY, (-6,)), (_EARLIER, (-20, -18,)), (_ENDS, (-45, -44, -13, -12, -7, -1,)), (_JOINED, (-10,))),
-    "paynow": _not((_BOUGHT, (-70, -40,)), (_EARLIER, (-20, -17,)), (_ENDS, (-41, -11,)), (_FAILED, (-10,)), (_PRESSED, (-9,))),
-    "refund": _not((_BOUGHT, (-366, -66, -36,)), (_EARLIER, (-20, -18, -14,)), (_ENDS, (-37,))),
+    "paynow": _not((_BOUGHT, (-70, -40,)), (_DESK, (-1,)), (_EARLIER, (-20, -17,)), (_ENDS, (-41, -11,)), (_FAILED, (-10,)), (_PRESSED, (-9,))),
+    "refund": _not((_BOUGHT, (-366, -66, -36,)), (_DESK, (-1,)), (_EARLIER, (-20, -18, -14,)), (_ENDS, (-37,))),
 }

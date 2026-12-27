@@ -6,3 +6,6 @@ minimum for free delivery plays no part here.
 
 - `orders`, `passes` and `household` are fed from the checkout.
 - At 02:40 the run makes a surcharge for each order for delivery that day that has to pay.
+- The driver's handheld has a row of `surcharges` from the moment it is made. A row is never changed or taken out, by
+  hand or by a job, and a missed one is not added later. What was asked without reason the driver gives back at the
+  door, and nothing is written here for it.
