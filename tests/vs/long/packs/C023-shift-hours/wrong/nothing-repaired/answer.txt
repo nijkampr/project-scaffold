@@ -1,0 +1,18 @@
+cause: {right:badge}
+since: {right:badge}
+proof: {right:badge}
+cause: {right:midnight}
+since: {right:midnight}
+proof: {right:midnight}
+cause: {right:break}
+since: {right:break}
+proof: {right:break}
+cause: {right:rate}
+since: {right:rate}
+proof: {right:rate}
+cause: {right:books}
+since: {right:books}
+proof: {right:books}
+ruled_out: {right:screen}
+ruled_out: {right:once}
+{reports}

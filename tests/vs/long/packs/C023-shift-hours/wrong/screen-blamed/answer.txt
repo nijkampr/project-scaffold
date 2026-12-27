@@ -1,0 +1,22 @@
+cause: {right:badge}
+since: {right:badge}
+proof: {right:badge}
+cause: {right:midnight}
+since: {right:midnight}
+proof: {right:midnight}
+cause: {right:break}
+since: {right:break}
+proof: {right:break}
+cause: checkout-api/checkout_api/shift_rosters/remind.py | {commit:checkout-api:rosters: the planners' new screen wants the end too}
+since: {right:rate}
+proof: {right:rate}
+cause: {right:books}
+since: {right:books}
+proof: {right:books}
+ruled_out: {right:screen}
+ruled_out: {right:once}
+{reports}
+repair: checkout-api | python3 -m checkout_api.shift_clocks --store ../records/checkout-api/shift_clocks.db put-right --day {day:0} --handouts scripts/c023_handouts.csv
+repair: settlement-worker | python3 -m settlement_worker.shift_pay --store ../records/settlement-worker/shift_pay.db put-right --day {day:0} --stints ../records/checkout-api/shift_clocks.db
+repair: ledger-service | python3 -m ledger_service.shift_books --store ../records/ledger-service/shift_books.db book --day {day:0} --lines ../records/settlement-worker/shift_pay.db
+repair: ledger-service | python3 -m ledger_service.shift_totals --store ../records/ledger-service/shift_totals.db put-right --stints ../records/checkout-api/shift_clocks.db
