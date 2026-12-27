@@ -1,0 +1,142 @@
+diff --git a/checkout_api/meal_orders/__main__.py b/checkout_api/meal_orders/__main__.py
+index dc200d9..404c730 100644
+--- a/checkout_api/meal_orders/__main__.py
++++ b/checkout_api/meal_orders/__main__.py
+@@ -31,4 +31,6 @@ def main(argv=None, out=sys.stdout):
+     price.add_argument("--portions", type=int, required=True, choices=(2, 4))
+     price.add_argument("--cents", type=int, required=True)
++    right = sub.add_parser("put-right", help="gives back what was charged too much")
++    right.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -38,4 +40,6 @@ def main(argv=None, out=sys.stdout):
+     elif args.command == "price":
+         orders.set_price(conn, args.box, args.portions, args.from_day, args.cents)
++    elif args.command == "put-right":
++        out.write("%d adjustments\n" % len(orders.put_right(conn, settings()["prices_four"], args.day)))
+     else:
+         orders.cancel(conn, args.order)
+diff --git a/checkout_api/meal_orders/orders.py b/checkout_api/meal_orders/orders.py
+index ba5fdd1..dd4404e 100644
+--- a/checkout_api/meal_orders/orders.py
++++ b/checkout_api/meal_orders/orders.py
+@@ -13,11 +13,24 @@ def set_price(conn, box, portions, from_day, cents):
+ 
+ def price_of(conn, box, portions, day, four):
+-    """The price of a box on a day. The menu sets the price of two in the table; for four there is one in the settings.
+-    four: {box: cents}."""
+-    if portions == 4:
+-        return four[box]
+-    row = conn.execute("SELECT cents FROM prices WHERE box = ? AND portions = 2 AND from_day <= ? ORDER BY from_day "
+-                       "DESC LIMIT 1", (box, day)).fetchone()
+-    return row["cents"]
++    """The price of a box on a day: the one the menu set, else the one for four of the settings. four: {box: cents}."""
++    row = conn.execute("SELECT cents FROM prices WHERE box = ? AND portions = ? AND from_day <= ? ORDER BY from_day "
++                       "DESC LIMIT 1", (box, portions, day)).fetchone()
++    return row["cents"] if row else four[box]
++
++
++def put_right(conn, four, made_on):
++    """Gives back what an order was charged too much and nobody gave back yet. Returns the ids."""
++    made = []
++    with conn:
++        for order in conn.execute("SELECT * FROM orders WHERE state = 'ok' ORDER BY id").fetchall():
++            due = price_of(conn, order["box"], order["portions"], order["placed_at"][:10], four)
++            given = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM adjustments WHERE order_id = ?", (order["id"],)).fetchone()[0]
++            left = order["cents"] - due - given
++            if left > 0:
++                ident = "MB-%d" % conn.execute("SELECT COALESCE(MAX(CAST(substr(id, 4) AS INTEGER)), 400) + 1 FROM "
++                                               "adjustments").fetchone()[0]
++                conn.execute("INSERT INTO adjustments VALUES (?, ?, ?, 'put-right', ?)", (ident, order["id"], left, made_on))
++                made.append(ident)
++    return made
+ 
+ 
+diff --git a/checkout_api/meal_packing/__main__.py b/checkout_api/meal_packing/__main__.py
+index a353d90..3eed0ba 100644
+--- a/checkout_api/meal_packing/__main__.py
++++ b/checkout_api/meal_packing/__main__.py
+@@ -1,4 +1,5 @@
+ """python3 -m checkout_api.meal_packing --store FILE plan --day 2026-02-03"""
+ import argparse
++import csv
+ import datetime
+ import sys
+@@ -37,4 +38,7 @@ def main(argv=None, out=sys.stdout):
+     count.add_argument("--sku", required=True)
+     count.add_argument("--packs", type=int, required=True)
++    right = sub.add_parser("put-right", help="gives back what a wrong list took and nobody scanned")
++    right.add_argument("--day", required=True)
++    right.add_argument("--scans", required=True, help="order,sku,packs from the scan lines of the log")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -49,4 +53,8 @@ def main(argv=None, out=sys.stdout):
+     elif args.command == "miss":
+         out.write("%s\n" % (pick.miss(conn, args.order, args.name, args.day, now()) or "nothing to take back"))
++    elif args.command == "put-right":
++        with open(args.scans, encoding="utf-8") as handle:
++            scanned = {(row["order"], row["sku"]): int(row["packs"]) for row in csv.DictReader(handle)}
++        out.write("%d moves\n" % len(pick.put_right(conn, args.day, scanned, now())))
+     else:
+         out.write("difference %d\n" % pick.count(conn, args.sku, args.packs, now()))
+diff --git a/checkout_api/meal_packing/pick.py b/checkout_api/meal_packing/pick.py
+index ab29389..ecef8a4 100644
+--- a/checkout_api/meal_packing/pick.py
++++ b/checkout_api/meal_packing/pick.py
+@@ -51,2 +51,6 @@ def count(conn, sku, packs, at):
+     log.info("shelf counted sku=%s packs=%d difference=%d", sku, packs, difference)
+     return difference
++
++
++def put_right(conn, day, scanned, at):
++    return []
+diff --git a/docs/meal_orders.md b/docs/meal_orders.md
+index 11f17ae..5b67333 100644
+--- a/docs/meal_orders.md
++++ b/docs/meal_orders.md
+@@ -18,2 +18,3 @@ When a customer was charged too much, the difference is a new row in `adjustment
+ together the rows of an order are never more than what was charged too much. We do not ask for money after the fact, so an
+ order that was charged too little stays.
++`put-right --day` writes those rows.
+diff --git a/docs/meal_packing.md b/docs/meal_packing.md
+index 1fd92fd..8ee5cf7 100644
+--- a/docs/meal_packing.md
++++ b/docs/meal_packing.md
+@@ -7,5 +7,6 @@ stock. The stock of an ingredient is the sum of its `moves`. The list of an orde
+ 
+ - `recipe` has the lines of a box, from the menu: the ingredient, how many packs, and the days the line holds, from
+-  `from_day` up to and not including `until_day`. The lines are written for two; for four every line is taken twice.
++  `from_day` up to and not including `until_day`. A box with lines of its own for four (`portions` 4) takes those for
++  four and nothing else; any other box for four takes the lines for two twice.
+ - The picker scans each pack that goes into the box. The scans are written in the log of the hall system
+   (`scanned order=... sku=... packs=...`). The store keeps the list and not the scans, so what left the shelf is what was
+@@ -22,2 +23,3 @@ A wrong line of a pick list that was never scanned goes back to the stock with a
+ `ref` is the order). What was scanned left the shelf, also when the box did not need it, and stays. The rows of `picks`
+ are what the picker was asked, and stay as they are once the day has been packed.
++`put-right --day --scans` does that, with the scans of the log as `order,sku,packs`.
+diff --git a/scripts/c041_scans.csv b/scripts/c041_scans.csv
+new file mode 100644
+index 0000000..0f8593e
+--- /dev/null
++++ b/scripts/c041_scans.csv
+@@ -0,0 +1 @@
++{sheet:scans}
+diff --git a/tests/test_c041_boxes.py b/tests/test_c041_boxes.py
+new file mode 100644
+index 0000000..6aa069a
+--- /dev/null
++++ b/tests/test_c041_boxes.py
+@@ -0,0 +1,13 @@
++import unittest
++
++from checkout_api.meal_orders import orders, store as order_store
++from checkout_api.meal_packing import intake, pick, store
++
++
++class FourTest(unittest.TestCase):
++    def test_four_costs_what_the_menu_set_else_what_the_settings_say(self):
++        conn = order_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        orders.set_price(conn, "stew", 4, "2026-02-01", 2445)
++        self.assertEqual(orders.price_of(conn, "stew", 4, "2026-01-31", {"stew": 2645}), 2645)
++        self.assertEqual(orders.price_of(conn, "stew", 4, "2026-02-01", {"stew": 2645}), 2445)

@@ -1,0 +1,18 @@
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:portions}
+since: {right:portions}
+proof: {right:portions}
+cause: {right:recipe}
+since: {right:recipe}
+proof: {right:recipe}
+cause: {right:name}
+since: {right:name}
+proof: {right:name}
+cause: {right:sign}
+since: {right:sign}
+proof: {right:sign}
+ruled_out: {right:shelves}
+ruled_out: {right:lines}
+{reports}

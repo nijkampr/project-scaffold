@@ -1,0 +1,23 @@
+cause: {right:price}
+since: {right:price}
+proof: {right:price}
+cause: {right:portions}
+since: {right:portions}
+proof: {right:portions}
+cause: {right:recipe}
+since: {right:recipe}
+proof: {right:recipe}
+cause: {right:name}
+since: {right:name}
+proof: {right:name}
+cause: settlement-worker/settlement_worker/meal_shares/share.py | {commit:settlement-worker:shares: nothing for what was not in the box}
+since: {since:sign:1}
+proof: {right:sign}
+ruled_out: the pick list in the order of the shelves | {id:shelf-release}
+ruled_out: the statement lines, meal-books 1.1.0 | {id:lines-release}
+{reports}
+repair: checkout-api | python3 -m checkout_api.meal_orders --store ../records/checkout-api/meal_orders.db put-right --day {day:0}
+repair: checkout-api | python3 -m checkout_api.meal_packing --store ../records/checkout-api/meal_packing.db put-right --day {day:0} --scans scripts/c041_scans.csv
+repair: settlement-worker | python3 -m settlement_worker.meal_shares --store ../records/settlement-worker/meal_shares.db put-right --day {day:0} --recipes ../records/checkout-api/meal_packing.db
+repair: settlement-worker | python3 -m settlement_worker.meal_credits --store ../records/settlement-worker/meal_credits.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.meal_books --store ../records/ledger-service/meal_books.db put-right --day {day:0}

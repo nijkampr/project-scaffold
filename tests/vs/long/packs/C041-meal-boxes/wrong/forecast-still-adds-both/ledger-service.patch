@@ -1,0 +1,74 @@
+diff --git a/docs/meal_books.md b/docs/meal_books.md
+index 97108d8..ed43c01 100644
+--- a/docs/meal_books.md
++++ b/docs/meal_books.md
+@@ -16,2 +16,3 @@ An entry is never changed or removed. What was wrong gets a new entry of the kin
+ still open, with the difference as its amount and the entry it corrects in `corrects`. A correction that the shares made
+ comes over the feed and is booked by the job like any other row: it is not booked a second time by hand.
++`put-right --day` corrects the entries that added what should have been taken off.
+diff --git a/ledger_service/meal_books/__main__.py b/ledger_service/meal_books/__main__.py
+index 3d54f0a..0f1a89b 100644
+--- a/ledger_service/meal_books/__main__.py
++++ b/ledger_service/meal_books/__main__.py
+@@ -10,5 +10,6 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("book", "books what came in"), ("statement", "the statements of a Monday")):
++    for name, text in (("book", "books what came in"), ("statement", "the statements of a Monday"),
++                       ("put-right", "corrects the entries that have the wrong sign")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     take = sub.add_parser("take", help="a row of the feed")
+@@ -22,4 +23,6 @@ def main(argv=None, out=sys.stdout):
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.book(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d corrections\n" % len(book.put_right(conn, args.day)))
+     elif args.command == "statement":
+         out.write("%d statements\n" % len(book.statement(conn, args.day)))
+diff --git a/ledger_service/meal_books/book.py b/ledger_service/meal_books/book.py
+index 70352cc..3e76f55 100644
+--- a/ledger_service/meal_books/book.py
++++ b/ledger_service/meal_books/book.py
+@@ -24,5 +24,6 @@ def book(conn, day):
+     with conn:
+         for row in rows:
+-            cents = abs(row["cents"])
++            # only the old purchase system writes what we owe with a minus
++            cents = abs(row["cents"]) if row["kind"] == "old" else row["cents"]
+             ident = store.add(conn, row["supplier"], row["ref"], cents, "booked", day)
+             log.info("entry booked entry=%s ref=%s supplier=%s cents=%d", ident, row["ref"], row["supplier"], cents)
+@@ -47,2 +48,14 @@ def statement(conn, day):
+                 made.append(ident)
+     return made
++
++
++def put_right(conn, day):
++    """A correction for each entry that added what should have been taken off. Returns the ids."""
++    made = []
++    with conn:
++        rows = conn.execute("SELECT e.*, i.cents AS due FROM entries e JOIN incoming i USING (ref) WHERE e.kind = 'booked' "
++                            "AND i.kind != 'old' AND e.cents != i.cents AND e.id NOT IN (SELECT corrects FROM entries "
++                            "WHERE corrects IS NOT NULL) ORDER BY length(e.id), e.id").fetchall()
++        for row in rows:
++            made.append(store.add(conn, row["supplier"], row["ref"], row["due"] - row["cents"], "correction", day, row["id"]))
++    return made
+diff --git a/tests/test_c041_accounts.py b/tests/test_c041_accounts.py
+new file mode 100644
+index 0000000..3f3442d
+--- /dev/null
++++ b/tests/test_c041_accounts.py
+@@ -0,0 +1,14 @@
++import unittest
++
++from ledger_service.meal_books import book, store
++from ledger_service.meal_forecast import forecast, store as forecast_store
++
++
++class AccountsTest(unittest.TestCase):
++    def test_what_is_taken_back_comes_off(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        book.take(conn, "SH-1", "ML-1", "I-1", "akkerhof", 90, "share", "2026-01-21")
++        book.take(conn, "SH-2", "ML-1", "I-1", "akkerhof", -90, "withdrawn", "2026-01-22")
++        book.book(conn, "2026-01-23")
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 0)

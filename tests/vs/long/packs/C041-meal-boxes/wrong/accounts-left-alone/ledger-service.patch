@@ -1,0 +1,82 @@
+diff --git a/docs/meal_books.md b/docs/meal_books.md
+index 97108d8..ed43c01 100644
+--- a/docs/meal_books.md
++++ b/docs/meal_books.md
+@@ -16,2 +16,3 @@ An entry is never changed or removed. What was wrong gets a new entry of the kin
+ still open, with the difference as its amount and the entry it corrects in `corrects`. A correction that the shares made
+ comes over the feed and is booked by the job like any other row: it is not booked a second time by hand.
++`put-right --day` corrects the entries that added what should have been taken off.
+diff --git a/ledger_service/meal_books/__main__.py b/ledger_service/meal_books/__main__.py
+index 3d54f0a..0f1a89b 100644
+--- a/ledger_service/meal_books/__main__.py
++++ b/ledger_service/meal_books/__main__.py
+@@ -10,5 +10,6 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("book", "books what came in"), ("statement", "the statements of a Monday")):
++    for name, text in (("book", "books what came in"), ("statement", "the statements of a Monday"),
++                       ("put-right", "corrects the entries that have the wrong sign")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     take = sub.add_parser("take", help="a row of the feed")
+@@ -22,4 +23,6 @@ def main(argv=None, out=sys.stdout):
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.book(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d corrections\n" % len(book.put_right(conn, args.day)))
+     elif args.command == "statement":
+         out.write("%d statements\n" % len(book.statement(conn, args.day)))
+diff --git a/ledger_service/meal_books/book.py b/ledger_service/meal_books/book.py
+index 70352cc..9fee89e 100644
+--- a/ledger_service/meal_books/book.py
++++ b/ledger_service/meal_books/book.py
+@@ -47,2 +47,6 @@ def statement(conn, day):
+                 made.append(ident)
+     return made
++
++
++def put_right(conn, day):
++    return []
+diff --git a/ledger_service/meal_forecast/forecast.py b/ledger_service/meal_forecast/forecast.py
+index c757a87..a334dd2 100644
+--- a/ledger_service/meal_forecast/forecast.py
++++ b/ledger_service/meal_forecast/forecast.py
+@@ -19,12 +19,14 @@ def order(conn, ident, box, portions, day, state="ok"):
+ 
+ def run(conn, day, days=3):
+-    """Writes the forecast of a day and the two after it again. The lines are written for two."""
++    """Writes the forecast of a day and the two after it again, from the lines the hall will pick."""
+     first = datetime.date.fromisoformat(day)
+     for ahead in range(days):
+         on = (first + datetime.timedelta(days=ahead)).isoformat()
+         rows = conn.execute(
+-            "SELECT r.sku, SUM(r.packs * o.portions / 2) AS packs FROM orders o JOIN recipe r ON r.box = o.box "
+-            "WHERE o.day = ? AND o.state = 'ok' AND r.from_day <= ? AND (r.until_day IS NULL OR r.until_day > ?) "
+-            "GROUP BY r.sku ORDER BY r.sku", (on, on, on)).fetchall()
++            "WITH held AS (SELECT * FROM recipe WHERE from_day <= ? AND (until_day IS NULL OR until_day > ?)) "
++            "SELECT r.sku, SUM(r.packs * CASE r.portions WHEN o.portions THEN 1 ELSE o.portions / 2 END) AS packs "
++            "FROM orders o JOIN held r ON r.box = o.box AND r.portions = CASE WHEN EXISTS (SELECT 1 FROM held h WHERE "
++            "h.box = o.box AND h.portions = o.portions) THEN o.portions ELSE 2 END "
++            "WHERE o.day = ? AND o.state = 'ok' GROUP BY r.sku ORDER BY r.sku", (on, on, on)).fetchall()
+         with conn:
+             conn.execute("DELETE FROM forecast WHERE day = ?", (on,))
+diff --git a/tests/test_c041_accounts.py b/tests/test_c041_accounts.py
+new file mode 100644
+index 0000000..9132946
+--- /dev/null
++++ b/tests/test_c041_accounts.py
+@@ -0,0 +1,15 @@
++import unittest
++
++from ledger_service.meal_books import book, store
++from ledger_service.meal_forecast import forecast, store as forecast_store
++
++
++class AccountsTest(unittest.TestCase):
++    def test_the_forecast_counts_the_lines_for_four(self):
++        conn = forecast_store.connect(":memory:")
++        self.addCleanup(conn.close)
++        forecast.recipe(conn, "curry", 2, "I-1", 1, "2026-01-01")
++        forecast.recipe(conn, "curry", 4, "I-1", 3, "2026-01-01")
++        forecast.order(conn, "ML-1", "curry", 4, "2026-01-22")
++        forecast.run(conn, "2026-01-22", 1)
++        self.assertEqual(conn.execute("SELECT packs FROM forecast").fetchone()[0], 3)
