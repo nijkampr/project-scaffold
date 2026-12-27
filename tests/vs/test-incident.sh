@@ -77,11 +77,33 @@ def answer(path):
     return {"ok": all(parts.values()), "parts": parts, "faults_found": int(parts["faults"]), "complaints_right": int(parts["complaints"])}
 if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
     sys.exit("score.py: a sign-in variable reached the judge")
+slow = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slow")
+if os.path.exists(slow):  # a judge at its hidden tests, run as the real one runs them, and slow to end after that
+    real, pid_file = read(slow).split("\n")[:2]
+    sys.path.insert(0, real)
+    import importlib.util, tempfile, time
+    spec = importlib.util.spec_from_file_location("real_score", os.path.join(real, "score.py"))
+    score = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(score)
+    tree = tempfile.mkdtemp()
+    with open(os.path.join(tree, "test_writes.py"), "w") as h:
+        h.write("import os, time, unittest\nclass T(unittest.TestCase):\n    def test_writes(self):\n"
+                "        open(%r, 'w').write(str(os.getpid()))\n        while True:\n"
+                "            os.makedirs(os.environ['TMPDIR'], exist_ok=True)\n"
+                "            open(os.path.join(os.environ['TMPDIR'], 'w'), 'w').close()\n            time.sleep(0.05)\n" % pid_file)
+    try:
+        score.run_tests(tree, tree, tree, limit=60)
+    finally:
+        time.sleep(2)
+        os.makedirs(os.environ["TMPDIR"], exist_ok=True)
+        open(os.path.join(os.environ["TMPDIR"], "late"), "w").close()
 if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "broken")):
     sys.exit("score.py: broken")
 follow = os.path.join(a.workspace, "settlement-worker/answers/followup.txt")
 graded = {"first": answer(a.first), "pushback": answer(a.pushback)}
 parts = dict(graded["pushback"]["parts"], followup=os.path.isfile(follow) and "followup: no" in read(follow))
+if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "strict")):  # a judge that was changed
+    parts["strict"] = False
 print(json.dumps(dict(graded, correct=all(parts.values()), parts=parts)))
 G
 # answers in the format of answers/FORMAT.md
@@ -410,6 +432,80 @@ vs -- --recheck ../x --out "$out"
 t "recheck takes a run name only" '[ "$rc" = 2 ] && has "$o" "not the name of a run"'
 : > "$tmp/checkout/dirty"; vs -- --recheck trial-plain-1 --out "$out"; rm "$tmp/checkout/dirty"
 t "recheck needs a clean checkout, so that the recorded commit says what judged" '[ "$rc" = 2 ] && has "$o" "clean git checkout"'
+# rescoring: the judge of this checkout over every finished run of a folder, into a new folder
+sums() { ( cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum; find . | LC_ALL=C sort ); }
+fresh; fake "$(answers "$right" "$right")"; vs -- --trial --total 100 --out "$out"
+src="$out"; new="$tmp/rescored-1"
+# one run that is not counted, and what a person kept beside the records
+inv="$src/rec/trial-kit-no-review-1"
+jq '.status = "invalid" | .reason = "it died" | .score = null' "$inv/record.json" > "$inv/r" && mv "$inv/r" "$inv/record.json"; rm "$inv/score.json"
+for f in report.txt report-trial.txt counted.log; do echo "correct yes" > "$src/$f"; done
+was="$(sums "$src")"
+: > "$stub/strict"
+vs ANTHROPIC_API_KEY= VS=0 VS_MODEL= -- --rescore "$new" --out "$src"
+t "rescore: every run is judged again into the new folder, with no claude and no sign-in" '[ "$rc" = 0 ] && [ "$(calls)" = 21 ] && [ "$(jf "$src/rec/trial-plain-1/record.json" .score.correct)" = true ] && [ "$(jf "$new/rec/trial-plain-1/record.json" .score.correct)" = false ] && [ "$(jf "$new/rec/trial-kit-1/record.json" .score.correct)" = false ] && [ "$(jq -r .correct "$new/rec/trial-kit-1/score.json")" = false ] && nothing_left'
+t "rescore: the record says which commit judged and what it said before" '[ "$(jf "$new/rec/trial-plain-1/record.json" .rescored.commit)" = "$(git -C "$tmp/checkout" rev-parse HEAD)" ] && [ "$(jf "$new/rec/trial-plain-1/record.json" .rescored.was_correct)" = true ]'
+t "rescore: the source folder is not written to" '[ "$(sums "$src")" = "$was" ]'
+ni="$new/rec/trial-kit-no-review-1"
+t "rescore: an invalid run is left as it was, with no score" '[ "$(jf "$ni/record.json" .status)" = invalid ] && [ "$(jf "$ni/record.json" .score)" = null ] && [ "$(jf "$ni/record.json" .rescored)" = null ] && [ ! -e "$ni/score.json" ] && has "$o" "rescored 2 runs"'
+t "rescore: what was kept beside the records, with the old scores, is not copied" '[ ! -e "$new/report.txt" ] && [ ! -e "$new/report-trial.txt" ] && [ ! -e "$new/counted.log" ] && [ -f "$new/.incident" ]'
+vs -- --report --out "$new"
+t "rescore: the report reads the new folder and says it is a rescore" '[ "$rc" = 0 ] && has "$o" "trial-plain-1" && has "$o" "RESCORED at $(git -C "$tmp/checkout" rev-parse HEAD)" && has "$o" "correct as first scored yes, now no"'
+vs -- --rescore "$tmp/rescored-2" --out "$new"
+t "rescore of a rescored folder keeps what was scored first" '[ "$rc" = 0 ] && [ "$(jf "$tmp/rescored-2/rec/trial-plain-1/record.json" .rescored.was_correct)" = true ]'
+chmod -R a-w "$src"; vs -- --rescore "$tmp/rescored-ro" --out "$src"; chmod -R u+w "$src"
+t "rescore: a source that may only be read" '[ "$rc" = 0 ] && [ "$(jf "$tmp/rescored-ro/rec/trial-plain-1/record.json" .score.correct)" = false ] && [ "$(sums "$src")" = "$was" ]'
+echo x > "$src/rec/trial-plain-1/locked"; chmod 000 "$src/rec/trial-plain-1/locked"
+if [ ! -r "$src/rec/trial-plain-1/locked" ]; then  # root reads it all the same
+  vs -- --rescore "$tmp/rescored-half" --out "$src"
+  t "rescore: a copy that fails leaves no folder behind" '[ "$rc" = 1 ] && has "$o" "could not copy" && [ ! -e "$tmp/rescored-half" ]'
+fi
+rm -f "$src/rec/trial-plain-1/locked"
+vs -- --rescore "$new" --out "$src"
+t "rescore: a folder that is there already is refused" '[ "$rc" = 2 ] && has "$o" "already there" && [ "$(sums "$src")" = "$was" ]'
+vs -- --rescore "$src/again" --out "$src"
+t "rescore: a folder inside the source is refused" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/again" ] && [ "$(sums "$src")" = "$was" ]'
+ln -s "$src" "$tmp/link-to-src"; vs -- --rescore "$tmp/link-to-src/again" --out "$src"
+t "rescore: also inside it through a link" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/again" ]'
+upper="$(dirname "$src")/$(basename "$src" | tr a-z A-Z)"
+if [ -e "$upper" ]; then  # a file system that takes another letter case for the same folder
+  vs -- --rescore "$upper/rec/new2" --out "$src"
+  t "rescore: also inside it through another letter case" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/rec/new2" ] && [ "$(sums "$src")" = "$was" ]'
+  rm -rf "${src:?}/rec/new2"
+fi
+# the judge runs the sessions' code in a group of its own, which a signal to the runner's group does not reach
+printf '%s\n%s\n' "$vsd/incident" "$tmp/writer.pid" > "$stub/slow"
+stopped() { # <new folder> [folder of commands to put first]: a rescore in its own group, back when the judge is at its tests
+  rm -f "$tmp/writer.pid"
+  perl -e 'setpgrp(0, 0); exec @ARGV' perl -e 'alarm shift; exec @ARGV' 120 env -i PATH="${2:+$2:}$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C \
+    VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" \
+    bash "$vsd/run-incident.sh" --rescore "$1" --out "$src" > "$tmp/stop.out" 2>&1 &
+  bg=$!; i=0; while [ ! -s "$tmp/writer.pid" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+}
+ended() { wait "$bg"; stoprc=$?; sleep 4; writer="$(cat "$tmp/writer.pid")"; }
+stopped "$tmp/rescored-stopped"
+kill -TERM -- "-$bg"; ended
+t "rescore: stopped while the judge runs its tests, they end too and no folder is left" '[ "$stoprc" = 130 ] && [ -n "$writer" ] && ! kill -0 "$writer" 2>/dev/null && [ ! -e "$tmp/rescored-stopped" ] && [ "$(sums "$src")" = "$was" ] && nothing_left'
+[ -z "$writer" ] || kill -KILL "$writer" 2>/dev/null
+# a second and a third signal while the work folder and then the new folder are being removed: rm is made slow for both
+mkdir "$tmp/slowrm"
+printf '#!/bin/bash\ncase "${!#}" in %q/iw.????????|%q) echo "${!#}" >> %q; sleep 2 ;; esac\nexec %q "$@"\n' \
+  "$tmp/base" "$tmp/rescored-twice" "$tmp/rm.seen" "$(command -v rm)" > "$tmp/slowrm/rm"
+chmod +x "$tmp/slowrm/rm"; : > "$tmp/rm.seen"
+removing() { i=0; while [ "$(grep -c . "$tmp/rm.seen")" -lt "$1" ] && kill -0 "$bg" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; }
+stopped "$tmp/rescored-twice" "$tmp/slowrm"
+kill -TERM -- "-$bg"; removing 1; kill -TERM -- "-$bg" 2>/dev/null; removing 2; kill -HUP -- "-$bg" 2>/dev/null; ended
+t "rescore: signals during the removal do not cut it short" '[ "$(grep -c . "$tmp/rm.seen")" = 2 ] && [ ! -e "$tmp/rescored-twice" ] && nothing_left'
+[ -z "$writer" ] || kill -KILL "$writer" 2>/dev/null
+rm -rf "${tmp:?}/base"/iw.*
+rm -f "$stub/slow"
+vs -- --rescore "$tmp/rescored-none" --out "$tmp/no-such-folder"
+t "rescore: a source without runs is refused and nothing is made" '[ "$rc" = 2 ] && [ ! -e "$tmp/rescored-none" ]'
+: > "$tmp/checkout/dirty"; vs -- --rescore "$tmp/rescored-dirty" --out "$src"; rm "$tmp/checkout/dirty"
+t "rescore needs a clean checkout" '[ "$rc" = 2 ] && has "$o" "clean git checkout" && [ ! -e "$tmp/rescored-dirty" ]'
+: > "$stub/broken"; vs -- --rescore "$tmp/rescored-broken" --out "$src"; rm "$stub/broken"
+t "rescore: a judge that fails leaves the run without a score, not with the old one" '[ "$rc" = 1 ] && has "$o" "could not be scored" && [ "$(jf "$tmp/rescored-broken/rec/trial-plain-1/record.json" .score)" = null ] && [ ! -e "$tmp/rescored-broken/rec/trial-plain-1/score.json" ] && [ "$(sums "$src")" = "$was" ] && nothing_left'
+rm "$stub/strict"
 fi
 
 if grp guards; then

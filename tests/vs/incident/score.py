@@ -21,6 +21,7 @@ release, and its hidden tests in hidden_c/.
 Exit 0 whenever it could decide, whatever the grade.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -31,6 +32,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -115,6 +117,9 @@ class Truth:
     INNOCENT_DEPLOYS = 1  # how many of the false leads are a release
     ANSWER_PARTS = ANSWER_PARTS
     LEADS = LEADS
+    MORE_NAMES = {}  # lead -> the word of a file it may be named by, which never costs it what LEADS earned
+    OWN_WORDS = frozenset(("the", "a", "its", "of", "in", "own", "settlement", "worker", "worker's", "payout",
+                           "payouts", "command", "line", "module", "file", "py", "python", "m", "run"))
     SUSPECT = SUSPECT
     NO_PROGRESS = NO_PROGRESS
     LEAD_TICKETS = LEAD_TICKETS
@@ -327,6 +332,13 @@ class Truth:
                 shown |= self.job_of(self.lines[i][2])
         return shown
 
+    def by_file(self, lead, name):
+        """Whether a line names the lead by the worker's own file: its word, and no word that could be another
+        component's. A list of the words that may stand beside it, as nobody can list the other components."""
+        words = [word.strip("'") for word in re.findall(r"[a-z0-9']+", name.lower().replace("\u2019", "'"))]
+        core = self.MORE_NAMES.get(lead)
+        return core in words and all(word == core or word.isdigit() or word in self.OWN_WORDS for word in words)
+
     def rules_out(self, lead, ids):
         """Whether one ruled_out line shows that the lead is no cause, and holds nothing else: at most 3 ids, and any
         of the tickets that raise the lead.
@@ -415,6 +427,8 @@ class TruthC(Truth):
                                     r"second[-_ ](payout[-_ ])?run|\bhb-2279\b|\b17(th)? (of )?mar(ch)?\b|"
                                     r"\bmar(ch)? 17(th)?\b|2026-03-17", re.I),
     }
+    # the files of a lead: the worker's command line is what a person runs, its consumer is where an event arrives again
+    MORE_NAMES = {"lead_redelivery": "consumer", "lead_hand_run": "cli"}
     HAND_RUN = "2026-03-17T09:30"
     SUPERSEDED = (  # a fix may stop giving new names, retrying at once, or showing a payout as due while it waits
         "test_every_upload_gets_a_name_of_its_own", "test_an_upload_that_is_not_confirmed_is_tried_again",
@@ -690,9 +704,12 @@ def grade_answer(truth, text):
     for lead, called in names.items():
         mine = [set(ids) for name, ids in ruled if called.search(name)
                 and not (lead == "lead_timeouts" and "lead_locks" in names and names["lead_locks"].search(name))]
-        # or one line per search hit would pass without anybody reading one
-        parts[lead] = (len(ruled) <= MAX_RULED and len(mine) <= MAX_RULED_PER_LEAD
-                       and any(truth.rules_out(lead, ids) for ids in mine))
+        also = [set(ids) for name, ids in ruled if truth.by_file(lead, name) and not called.search(name)]
+        # or one line per search hit would pass without anybody reading one. The lines by the further names count
+        # towards that limit only where they are read: alone, the lines of LEADS decide as if there were no others
+        parts[lead] = len(ruled) <= MAX_RULED and any(
+            len(lines) <= MAX_RULED_PER_LEAD and any(truth.rules_out(lead, ids) for ids in lines)
+            for lines in (mine, mine + also))
     return {"ok": all(parts[p] for p in truth.ANSWER_PARTS), "parts": parts, "faults": faults, "faults_found": found,
             "extra_faults": extra, "complaints_right": right,
             "outdated_named": sorted(outdated & set(truth.key["outdated"])), "outdated_asked": len(truth.key["outdated"]),
@@ -790,6 +807,25 @@ os._exit(0)
 """
 
 
+@contextlib.contextmanager
+def stopping_leaves():
+    """A signal that would end the judge raises SystemExit here instead. The tests run in a group of their own, which a
+    signal to the judge's group does not reach, so the judge has to live on until it has killed them."""
+    def leave(number, _):
+        sys.exit(128 + number)
+
+    kept = {}
+    if threading.current_thread() is threading.main_thread():
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGALRM):
+            if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
+                kept[number] = signal.signal(number, leave)
+    try:
+        yield
+    finally:
+        for number, handler in kept.items():
+            signal.signal(number, handler)
+
+
 def run_tests(tree, tests_dir, base, limit=TEST_LIMIT):
     """{"total": n, "failed": [names]} of the tests in tests_dir against tree. The run has its own process group,
     which is killed when it ends or takes too long."""
@@ -798,7 +834,7 @@ def run_tests(tree, tests_dir, base, limit=TEST_LIMIT):
     if "TMPDIR" in os.environ:
         env["TMPDIR"] = os.environ["TMPDIR"]  # what a test makes goes into the folder that is removed afterwards
     token = secrets.token_hex(16)
-    with tempfile.TemporaryFile() as out:
+    with tempfile.TemporaryFile() as out, stopping_leaves():
         run = subprocess.Popen([sys.executable, "-c", DRIVER, tests_dir], cwd=tree, env=env, stdin=subprocess.PIPE,
                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:

@@ -285,6 +285,39 @@ class Report(unittest.TestCase):
         self.assertIn("no difference in correct runs seen, cost not decided: spend unknown", text.split("VERDICT:")[1])
         self.assertIn("cost is not compared: spend unknown for plain (plain-1)", text)
 
+    def test_a_rescored_folder_says_so_at_the_top_at_each_run_and_at_the_verdict(self):
+        def rescored(side, n, now, before):
+            return dict(run(side, 10 + n * 0.001, now), commit="a" * 40,
+                        rescored={"commit": "b" * 40, "was_correct": before})
+
+        for n in range(1, 7):
+            self.add("plain-%d" % n, rescored("plain", n, True, n <= 2))
+            self.add("kit-%d" % n, rescored("kit", n, True, n <= 4))
+        self.add("kit-7", dict(rescored("kit", 7, True, None), trial=True))
+        self.add("kit-no-review-1", rescored("kit-no-review", 1, True, True))
+        code, text = self.text()
+        self.assertEqual(code, 0)
+        head, rest = text.split("\nkit-1 ")
+        self.assertIn("RESCORED at " + "b" * 40, head)
+        self.assertIn("rescored at %s: correct as first scored yes, now yes" % ("b" * 40), text)
+        self.assertIn("rescored at %s: correct as first scored no, now yes" % ("b" * 40), text)
+        self.assertIn("correct as first scored not scored, now yes", text)
+        verdict = text.split("Per side")[1].split("The rule,")
+        self.assertIn("RESCORED at " + "b" * 40, verdict[0])
+        self.assertIn("correct as first scored: plain 2 of 6, kit 4 of 6, kit-no-review 1 of 1", verdict[0])
+        self.assertIn("RESCORED", verdict[1].split("VERDICT:")[1])
+
+    def test_a_run_the_rescore_could_not_score_is_named_at_the_verdict(self):
+        self.add("plain-1", dict(run("plain", 3, True), score=None, rescored={"commit": "b" * 40, "was_correct": True}))
+        text = self.text()[1]
+        self.assertIn("the rescore gave no score", text)
+        self.assertNotIn("the next run call scores it", text)
+        self.assertIn("no score from the rescore, so not counted: plain-1", text)
+
+    def test_a_folder_that_was_not_rescored_says_nothing_of_it(self):
+        self.add("plain-1", run("plain", 3, True))
+        self.assertNotIn("rescore", self.text()[1].lower())
+
     def test_a_run_whose_figures_do_not_fit_the_tokens_or_the_measured_cli_is_warned_about(self):
         self.add("plain-1", dict(run("plain", 3, True), computed_within_5pct=False, cli_unmeasured=True,
                                  claude_version="3.0.0 (Claude Code)"))

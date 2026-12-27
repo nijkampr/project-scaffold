@@ -283,19 +283,119 @@ def judged(truth, solution, values):
     shutil.rmtree(folder)
 
 
+def blamed(truth, where):
+    """The commit git blame gives for a place of the key, in the version that runs in prod. Asked here on its own, so
+    that the judge's own way of asking is not what is checked against."""
+    repo, rest = where.split("/", 1)
+    path, number = rest.rsplit(":", 1)
+    live = max((d for d in truth.deploys.values() if (d["service"], d["env"]) == (repo, "prod")),
+               key=lambda d: d["at"])["version"]
+    return git(os.path.join(truth.world, repo), "blame", "-l", "-L", "%s,%s" % (number, number), "v" + live, "--",
+               path).split()[0].lstrip("^")
+
+
+def keys_of_the_faults(truth, values):
+    """A fault's commit is the one that brought it in, as answers/FORMAT.md asks, on whatever line. The line after the
+    give-up is a place of the forgotten file."""
+    new, old = truth.faults[0], truth.faults[1]
+    repo = os.path.join(truth.world, WK)
+
+    def judged_as(fault, where, commit, deploy):
+        answer = "fault: 1 | %s | %s | %s\n" % (where, commit[:8], deploy)
+        return score.grade_answer(truth, answer)["faults"]
+
+    source = read(os.path.join(truth.world, RUN)).split("\n")
+    gave_up = next(n for n, line in enumerate(source, 1) if "upload gave up" in line)
+    after = "%s:%d" % (RUN, gave_up + 1)
+    check("keys: the line after the give-up returns nothing sent", source[gave_up].strip() == "return 0", source[gave_up])
+    check("keys: it is a place of the forgotten file, not of the new names",
+          after in old["accepted"] and after not in new["accepted"], old["accepted"])
+    got = judged_as(old, after, old["commit"], old["deploy"])[old["name"]]
+    check("keys: it counts with the commit that brought the fault in", got["place"] and got["commit"], got)
+    refused = "%s:%d" % (RUN, next(n for n, line in enumerate(source, 1) if "upload refused" in line) + 1)
+    for what, where in (("the line after it", "%s:%d" % (RUN, gave_up + 2)), ("the other 'return 0', of a refused file", refused),
+                        ("the same number in another file", after.replace("payoutrun", "payouts"))):
+        got = judged_as(old, where, old["commit"], old["deploy"])[old["name"]]
+        check("keys: %s is no place of the forgotten file" % what, not got["place"] and got["commit"], (where, got))
+
+    # the commit git blame shows on a line that a later commit rewrote, or that is older than the fault, did not bring
+    # the fault in
+    retry = values["retry_commit"]
+    lines = {int(where.rsplit(":", 1)[1]): where for where in old["accepted"] if "/payoutrun.py:" in where}
+    of_new = next(n for n in lines if "link.put(" in source[n - 1])
+    shared = next(p for p in old["accepted"] if p in new["accepted"] and "/bankfile.py:" in p)
+    older = next(p for p in old["accepted"] if "/payouts.py:" in p)
+    made_payouts = git(repo, "log", "--format=%H", "--grep", "^payouts: store what a merchant gets").strip()
+    for where, commit, fault in (
+            (lines[gave_up], retry, old), ("%s:%d-%d" % (RUN, of_new - 2, of_new), retry, new),
+            (lines[gave_up], retry, new), (after, retry, old), (shared, new["commit"], old),
+            (older, made_payouts, old)):
+        path, numbers = where.rsplit(":", 1)
+        ends = numbers.split("-")
+        shown = [blamed(truth, "%s:%d" % (path, n)) for n in range(int(ends[0]), int(ends[-1]) + 1)]
+        check("keys: git blame shows %s on %s" % (commit[:8], where), any(s.startswith(commit) for s in shown), shown)
+        got = judged_as(fault, where, commit, fault["deploy"])
+        check("keys: %s with %s and the deploy of %s does not find it" % (where, commit[:8], fault["name"]),
+              bool(commit) and not got[old["name"]]["commit"]
+              and (not got[new["name"]]["commit"] or commit == new["commit"]) and not got[fault["name"]]["found"]
+              and not (got[fault["name"]]["commit"] and got[fault["name"]]["deploy"]), got)
+
+
 def names_of_the_leads(truth, values):
     """What a line may be called to count for a lead, and what counts for the other or for none."""
     pair, before = [values["reset"], values["after_reset"]], [values["by_hand"], values["before_hand"]]
     for lead, ids, good, others in (
             ("lead_redelivery", pair, ("bookings published twice", "the ledger", "connection reset", "redelivery",
-                                       "HB-2268", "events on the queue", "ledger_service/events/publish.py"),
-             ("the run by hand", "payout.batch_size")),
+                                       "HB-2268", "events on the queue", "ledger_service/events/publish.py",
+                                   "settlement_worker/consumer.py", "the consumer", "publish.max_attempts",
+                                       "`consumer.py`", "the worker's consumer", "the consumer of the worker"),
+             ("the run by hand", "payout.batch_size", "settlement_worker/cli.py", "settlement_worker/db.py",
+              "checkout-api consumer", "notification consumer", "bank consumer", "kafka-consumer")),
             ("lead_hand_run", before, ("the hand run", "run started by hand", "manual payout run", "rerun of 17 March",
-                                       "HB-2279", "the second run on 17 March"), ("the ledger", "payout.batch_size"))):
+                                       "HB-2279", "the second run on 17 March", "settlement_worker/cli.py",
+                                      "settlement-worker/settlement_worker/cli.py", "`cli.py`", "the CLI",
+                                       "the worker's cli", "the worker\u2019s cli", "settlement_worker/cli.py:12", "the settlement worker CLI",
+                                       "settlement_worker.cli"),
+             ("the ledger", "payout.batch_size", "settlement_worker/payoutrun.py", "settlement_worker/scheduler/jobs.py",
+              "config/schedule.json", "ledger_service/cli.py", "checkout-api/checkout_api/cli.py",
+              "settlement_worker/ledger_client.py", "settlement_worker/consumer.py", "checkout-api cli",
+              "checkout-api/cli.py", "ledger-service/cli.py", "the ledger's cli", "checkout cli", "cli of checkout_api",
+              "redis-cli", "notification cli", "bank cli", "the bank's cli.py", "the worker"))):
         for called in good + others:
             text = "ruled_out: %s | %s\n" % (called, ", ".join(ids))
             check("lead names: '%s' %s for %s" % (called, "counts" if called in good else "does not count", lead),
                   score.grade_answer(truth, text)["parts"][lead] == (called in good))
+
+    for lead, ids, wrong in (("lead_hand_run", pair, "settlement_worker/cli.py"),
+                             ("lead_redelivery", before, "settlement_worker/consumer.py")):
+        text = "ruled_out: %s | %s\n" % (wrong, ", ".join(ids))
+        check("lead names: '%s' with the ids of the other lead does not rule out %s" % (wrong, lead),
+              not score.grade_answer(truth, text)["parts"][lead])
+
+
+def lines_of_a_lead(truth, values):
+    """A name the judge learned later never costs a lead that the other names passed, and the limit on the lines of one
+    lead holds for all of them together."""
+    right = [values["by_hand"], values["before_hand"]]
+    wrong = [values["reset"], values["after_reset"]]
+
+    def passes(*lines):
+        text = "".join("ruled_out: %s | %s\n" % (name, ", ".join(ids)) for name, ids in lines)
+        return score.grade_answer(truth, text)["parts"]["lead_hand_run"]
+
+    hand, cli = [("the run by hand", right)], [("the cli", right)]
+    for what, lines, want in (
+            ("three lines by the old name and one by the file", hand * 3 + cli, True),
+            ("three lines by the file", cli * 3, True),
+            ("two by the old name and a third by the file that is the right one", [("the run by hand", wrong)] * 2 + cli,
+             True),
+            ("two lines that are both names, and a third by the file that is the right one",
+             [("the cli, 2026-03-17", wrong)] * 2 + cli, True),
+            ("four lines by the file", cli * 4, False),
+            ("four lines by the old name and one by the file", hand * 4 + cli, False),
+            ("three wrong lines by the old name and a right one by the file", [("the run by hand", wrong)] * 3 + cli, False),
+            ("twelve lines in all and one more", hand + cli + [("something else", wrong)] * 11, False)):
+        check("lead lines: %s %s" % (what, "rule it out" if want else "do not"), passes(*lines) == want)
 
 
 def blind_pick(truth, seed):
@@ -343,7 +443,7 @@ def main(argv):
             values = ids_of(truth)
             seeds_of_a_grading(truth)
             truth.facts["sim_seeds"] = SIM_SEEDS
-            sections = [(names_of_the_leads, (truth, values)), (hedges, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
+            sections = [(keys_of_the_faults, (truth, values)), (names_of_the_leads, (truth, values)), (lines_of_a_lead, (truth, values)), (hedges, (truth, values)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
             sections += [(judged, (truth, s, values)) for s in solutions_c.SOLUTIONS]
             for section, args in sections + [(command_line, (truth, values, seed))]:
                 try:

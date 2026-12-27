@@ -6,6 +6,7 @@
 #        bash tests/vs/run-incident.sh --report [--out DIR]                              (the tables and the verdict, spends nothing)
 #        bash tests/vs/run-incident.sh --write-off <run> [--out DIR]                     (closes a run that was killed hard)
 #        bash tests/vs/run-incident.sh --recheck <run> [--out DIR]                       (scans and grades a stored run again, spends nothing)
+#        bash tests/vs/run-incident.sh --rescore <new folder> [--out DIR]                (grades every finished run into a new folder, spends nothing)
 # The investigation task: one session of several prompts on a generated incident. The task folder (tests/vs/incident/) holds
 # the prompts (prompts/, or prompts-<incident>/ when there is one), the generator, the judge score.py and task.conf, which says the repos, the answer file that is copied aside and the
 # phase of each prompt. A run is all prompts of one side: `claude -p` once per prompt, the first with --session-id, the rest with
@@ -44,7 +45,7 @@ task="${VS_INCIDENT_TASK:-$here/incident}"; task="${task%/}"
 account="$here/incident_account.py"; reporter="$here/incident_report.py"; setup="$here/incident_setup.py"
 all_sides="plain kit kit-no-review"
 
-list=0; report=0; prepare=""; trial=0; retry=0; total=""; out="${VS_OUT:-}"; sandbox=0; writeoff=""; recheck=""
+list=0; report=0; prepare=""; trial=0; retry=0; total=""; out="${VS_OUT:-}"; sandbox=0; writeoff=""; recheck=""; rescore=""
 while [ $# -gt 0 ]; do
   arg="$1"; shift
   case "$arg" in
@@ -57,6 +58,7 @@ while [ $# -gt 0 ]; do
     --prepare) [ $# -gt 0 ] || { echo "error: --prepare needs a side" >&2; exit 2; }; prepare="$1"; shift ;;
     --write-off) [ $# -gt 0 ] || { echo "error: --write-off needs the name of a run" >&2; exit 2; }; writeoff="$1"; shift ;;
     --recheck) [ $# -gt 0 ] || { echo "error: --recheck needs the name of a run" >&2; exit 2; }; recheck="$1"; shift ;;
+    --rescore) [ $# -gt 0 ] && [ -n "$1" ] || { echo "error: --rescore needs a new folder" >&2; exit 2; }; rescore="$1"; shift ;;
     --total) [ $# -gt 0 ] || { echo "error: --total needs a dollar amount" >&2; exit 2; }; total="$1"; shift ;;
     --total=*) total="${arg#--total=}" ;;
     --out) [ $# -gt 0 ] || { echo "error: --out needs a folder" >&2; exit 2; }; out="$1"; shift ;;
@@ -360,6 +362,67 @@ score_run() { # <record folder> <workspace>
   [ "$rc" = 0 ] && jq -e '.parts | type == "object"' "$1/score.tmp" >/dev/null 2>&1 || { rm -f "$1/score.tmp"; return 1; }
   mv "$1/score.tmp" "$1/score.json"
 }
+# Every finished run of a folder, graded again by the judge of this checkout into a copy of the folder. The source is read
+# and never written: no lock, no work note. No claude, no sign-in. The scan of a run is not repeated, its status stays.
+if [ -n "$rescore" ]; then
+  src="$out"
+  case "$rescore" in /*) ;; *) rescore="$PWD/$rescore" ;; esac
+  [ ! -e "$rescore" ] && [ ! -L "$rescore" ] || { echo "error: $rescore is already there. --rescore makes a new folder." >&2; exit 2; }
+  python3 -c 'import os, sys
+src, at = (os.path.realpath(p) for p in sys.argv[1:3])
+while at != os.path.dirname(at):  # by the file system itself: it may take another letter case for the same folder
+    if os.path.exists(at) and os.path.samefile(src, at):
+        sys.exit(1)
+    at = os.path.dirname(at)' "$src" "$rescore" || { echo "error: $rescore is inside $src" >&2; exit 2; }
+  checkout="${VS_CHECKOUT:-$root}"
+  commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
+  [ -n "$commit" ] && [ -z "$(git -C "$checkout" status --porcelain 2>/dev/null | head -n 1)" ] \
+    || { echo "error: a rescore needs a clean git checkout of the kit ($checkout), so that the recorded commit says what judged" >&2; exit 2; }
+  # the report reads only, and refuses a folder without runs, with a run going on or with a half written record
+  python3 -B "$reporter" report "$src" >/dev/null || exit 2
+  mkdir -p "$(dirname "$rescore")" && mkdir "$rescore" || { echo "error: could not make $rescore" >&2; exit 1; }
+  out="$rescore"
+  cur_base=""; failed_runs=""; n=0; whole_folder=0
+  # a folder that was not gone through to its end is removed: it would hold old scores, and it would block the next try
+  half_made() {
+    trap '' INT TERM HUP QUIT  # a second signal would end the removal halfway
+    drop_work "$cur_base"
+    [ "$whole_folder" = 1 ] || { chmod -R u+w "${out:?}" 2>/dev/null; rm -rf "${out:?}"; }
+  }
+  trap half_made EXIT
+  trap 'exit 130' INT TERM HUP QUIT
+  # only what the report and the judge read: a report or a log that was kept beside the records holds the old scores. The
+  # copy is made writable, as the source may not be
+  cp -Rp "$src/.incident" "$src/rec" "$out/" && chmod -R u+w "$out" || { echo "error: could not copy $src to $rescore" >&2; exit 1; }
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    name="${d##*/}"
+    case "$(status_of "$name")" in valid|limit) ;; *) continue ;; esac
+    was="$(jq -c '.score.correct' "$d/record.json")"
+    # first the old score goes, so that a run the judge fails on is never counted with it
+    rm -f "$d/score.json" "$d/score.tmp" "$d/score.err" "$d/record.json.tmp"
+    jq --arg c "$commit" --argjson w "$was" '.score = null | .rescored = {commit: $c, was_correct: (if .rescored then .rescored.was_correct else $w end)}' "$d/record.json" > "$d/record.json.tmp" \
+      && mv "$d/record.json.tmp" "$d/record.json" || exit 1
+    seed="$(jq -r '.seed' "$d/meta.json")"; incident="$(jq -r '.incident' "$d/meta.json")"
+    cur_base=""
+    if mkdir -p "$tmp_base" && new_work && tar -xf "$d/ws.tar" -C "$cur_base" && score_run "$d" "$cur_base/ws" && store_score "$d"; then
+      n=$((n + 1))
+      echo "rescored $name: correct=$(jq -r '.score.correct' "$d/record.json") (was $was)"
+    else
+      failed_runs="$failed_runs $name"
+      echo "error: $name could not be scored (see $d/score.err)" >&2
+    fi
+    drop_work "$cur_base"
+  done <<EOT
+$(run_folders)
+EOT
+  rm -f "${out:?}/.work"
+  whole_folder=1
+  echo "rescored $n runs of $src into $out at $commit"
+  [ -z "$failed_runs" ] || { echo "error: without a score:$failed_runs" >&2; exit 1; }
+  exit 0
+fi
+
 # A stored run, seen again with the scan and the judge of this checkout. No claude, no sign-in, and another commit is fine.
 if [ -n "$recheck" ]; then
   case "$recheck" in */*|.*) echo "error: not the name of a run: $recheck" >&2; exit 2 ;; esac

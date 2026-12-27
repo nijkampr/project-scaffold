@@ -602,4 +602,9 @@ def forgotten_key(context, found):
         (_RUN, 'log.error("upload gave up bank=%s part=%d payouts=%d", bank, part, len(chunk))'),
         (_RUN, "name = bankfile.name_of(bank, day, part)"), (_RUN, "link.put(bank, name, content)"), (_FILE, KEY_LINE.strip()),
         (_PAYOUTS, "sent_on IS NULL")))
+    # the line after the give-up is part of it: it returns that nothing was sent. "return 0" alone is on two lines
+    source = found.read_at(W, out["deployed_version"], _RUN).split("\n")
+    gave_up = next(n for n, line in enumerate(source, 1) if "upload gave up" in line)
+    assert source[gave_up].strip() == "return 0", source[gave_up]
+    out["accepted"].append("%s/%s:%d" % (W, _RUN, gave_up + 1))
     return _one_fault(context, out, False)
