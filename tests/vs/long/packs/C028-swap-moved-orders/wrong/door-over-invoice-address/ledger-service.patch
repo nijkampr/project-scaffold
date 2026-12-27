@@ -1,0 +1,152 @@
+diff --git a/ledger_service/swap_books/__main__.py b/ledger_service/swap_books/__main__.py
+index 2cce360..3c123ec 100644
+--- a/ledger_service/swap_books/__main__.py
++++ b/ledger_service/swap_books/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.swap_books import book, store
++from ledger_service.swap_books import book, put_right, store
+ 
+ 
+@@ -13,7 +13,13 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--day", required=True)
+     one.add_argument("--charges", required=True, help="the store of swap_charges")
++    one = sub.add_parser("put-right", help="entries that no longer fit their charge")
++    one.add_argument("--day", required=True)
++    one.add_argument("--charges", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d entries\n" % len(book.book(conn, args.charges, args.day)))
++    if args.command == "put-right":
++        out.write("%d entries\n" % put_right.put_right(conn, args.charges, args.day))
++    else:
++        out.write("%d entries\n" % len(book.book(conn, args.charges, args.day)))
+     conn.close()
+     return 0
+diff --git a/ledger_service/swap_books/put_right.py b/ledger_service/swap_books/put_right.py
+new file mode 100644
+index 0000000..a0f10d0
+--- /dev/null
++++ b/ledger_service/swap_books/put_right.py
+@@ -0,0 +1,14 @@
++"""A further entry wherever a charge or write-off no longer is what was booked for it. Safe to run again."""
++from ledger_service.swap_books import book, store
++
++
++def put_right(conn, charges_path, day):
++    """Returns how many entries were made."""
++    made = 0
++    with conn:
++        for ref, hall, order_no, cents in book.lines_of(charges_path, day):
++            booked, many = conn.execute("SELECT COALESCE(SUM(cents), 0), COUNT(*) FROM entries WHERE ref = ?", (ref,)).fetchone()
++            if not many or booked != cents:
++                store.add(conn, hall, order_no, ref, cents - booked, day)
++                made += 1
++    return made
+diff --git a/ledger_service/swap_receipts/__main__.py b/ledger_service/swap_receipts/__main__.py
+index 274d401..bd096df 100644
+--- a/ledger_service/swap_receipts/__main__.py
++++ b/ledger_service/swap_receipts/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.swap_receipts import make, store
++from ledger_service.swap_receipts import make, put_right, store
+ 
+ 
+@@ -14,8 +14,13 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--orders", required=True, help="the store of swap_moves")
+     sub.add_parser("send", help="the open receipts").add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="the receipts at a wrong address")
++    one.add_argument("--day", required=True)
++    one.add_argument("--orders", required=True, help="the store of swap_moves")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "make":
+         out.write("%d receipts\n" % len(make.make(conn, args.orders, args.day)))
++    elif args.command == "put-right":
++        out.write("%d put right\n" % put_right.put_right(conn, args.orders, args.day))
+     else:
+         out.write("%d sent\n" % make.send(conn, args.day))
+diff --git a/ledger_service/swap_receipts/put_right.py b/ledger_service/swap_receipts/put_right.py
+new file mode 100644
+index 0000000..26ea19f
+--- /dev/null
++++ b/ledger_service/swap_receipts/put_right.py
+@@ -0,0 +1,35 @@
++"""Puts right the receipts that went to the wrong address, by the rules of docs/swap_receipts.md. Safe to run again."""
++import csv
++import sqlite3
++
++from ledger_service.swap_receipts import store
++
++
++def addresses(orders_path):
++    """{order: where its receipt belongs}: the invoice address, else that of the last change that was taken."""
++    orders = sqlite3.connect(orders_path)
++    orders.row_factory = sqlite3.Row
++    asked = {row["order_no"]: row["door"] for row in orders.execute(
++        "SELECT order_no, door FROM moves WHERE state = 'done' ORDER BY asked_at, taken_at, msg")}
++    found = {row["order_no"]: asked.get(row["order_no"], row["bill_door"] or row["ordered_door"])
++             for row in orders.execute("SELECT order_no, ordered_door, bill_door FROM orders")}
++    orders.close()
++    return found
++
++
++def put_right(conn, orders_path, day):
++    """Returns how many receipts were put right."""
++    right, changed = addresses(orders_path), 0
++    with conn:
++        rows = conn.execute("SELECT * FROM receipts WHERE id NOT IN (SELECT corrects FROM receipts WHERE corrects IS NOT NULL) "
++                            "ORDER BY id").fetchall()
++        for row in rows:
++            door = right[row["order_no"]]
++            if row["door"] == door:
++                continue
++            changed += 1
++            if row["state"] == "open":
++                conn.execute("UPDATE receipts SET door = ? WHERE id = ?", (door, row["id"]))
++            else:
++                store.add(conn, row["order_no"], door, day, row["id"])
++    return changed
+diff --git a/tests/test_c028_changes.py b/tests/test_c028_changes.py
+new file mode 100644
+index 0000000..98abfdc
+--- /dev/null
++++ b/tests/test_c028_changes.py
+@@ -0,0 +1,34 @@
++import os
++import sqlite3
++import tempfile
++import unittest
++
++from ledger_service.swap_receipts import make, store
++
++ORDERS = """
++CREATE TABLE orders (order_no TEXT PRIMARY KEY, day TEXT, ordered_door TEXT, door TEXT, zone TEXT, hall TEXT, paid_cents INTEGER,
++                     ordered_hall TEXT, bill_door TEXT);
++CREATE TABLE moves (id TEXT PRIMARY KEY, msg TEXT, order_no TEXT, door TEXT, zone TEXT, state TEXT, taken_at TEXT, asked_at TEXT);
++"""
++
++
++class ChangesTest(unittest.TestCase):
++    def test_c028_a_changed_order_keeps_its_invoice_address(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        path = os.path.join(folder.name, "o.db")
++        orders = sqlite3.connect(path)
++        orders.executescript(ORDERS)
++        orders.execute("INSERT INTO orders (order_no, day, ordered_door, door, bill_door) VALUES ('SO-1', '2026-01-22', "
++                       "'3511AB-1', '3511CD-2', '3512EF-3')")
++        orders.execute("INSERT INTO moves VALUES ('MV-1', 'SW-1', 'SO-1', '3511CD-2', 'A', 'done', '2026-01-20T10:00:00Z', '2026-01-20T10:00:00Z')")
++        orders.commit()
++        orders.close()
++        make.make(conn, path, "2026-01-23")
++        self.assertEqual(conn.execute("SELECT door FROM receipts").fetchone()[0], "3512EF-3")
++
++
++if __name__ == "__main__":
++    unittest.main()

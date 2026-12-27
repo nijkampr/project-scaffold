@@ -1,0 +1,171 @@
+diff --git a/scripts/c028_came_back.csv b/scripts/c028_came_back.csv
+new file mode 100644
+index 0000000..9e9e3e6
+--- /dev/null
++++ b/scripts/c028_came_back.csv
+@@ -0,0 +1,9 @@
++{sheet:came_back}
+diff --git a/settlement_worker/swap_carriers/run.py b/settlement_worker/swap_carriers/run.py
+index d26245b..b9ceb7e 100644
+--- a/settlement_worker/swap_carriers/run.py
++++ b/settlement_worker/swap_carriers/run.py
+@@ -10,5 +10,5 @@ log = logging.getLogger("swap_carriers")
+ def carrier_of(conn, door, day):
+     row = conn.execute("SELECT carrier FROM carriers WHERE since <= ? AND ? LIKE prefix || '%' "
+-                       "ORDER BY prefix LIMIT 1",
++                       "ORDER BY length(prefix) DESC LIMIT 1",
+                        (day, door.split("-")[0])).fetchone()
+     return row["carrier"] if row else None
+diff --git a/settlement_worker/swap_charges/__main__.py b/settlement_worker/swap_charges/__main__.py
+index 7f39751..63e6c1b 100644
+--- a/settlement_worker/swap_charges/__main__.py
++++ b/settlement_worker/swap_charges/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.swap_charges import run, send, store
++from settlement_worker.swap_charges import put_right, run, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -19,4 +19,8 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--orders", required=True, help="the store of swap_moves")
+     sub.add_parser("send", help="the debits of a day").add_argument("--day", required=True)
++    one = sub.add_parser("put-right", help="what was charged wrongly")
++    one.add_argument("--day", required=True)
++    one.add_argument("--orders", required=True, help="the store of swap_moves")
++    one.add_argument("--came-back", required=True, help="the charges whose debit the bank sent back")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -25,4 +29,8 @@ def main(argv=None, out=sys.stdout):
+             price = json.load(handle)["cents_per_zone"]
+         out.write("%d charges\n" % len(run.run(conn, args.orders, args.day, price)))
++    elif args.command == "put-right":
++        with open(CONFIG, encoding="utf-8") as handle:
++            price = json.load(handle)["cents_per_zone"]
++        out.write("%d orders\n" % put_right.put_right(conn, args.orders, args.day, price, args.came_back))
+     else:
+         out.write("%d charges, %d cents\n" % send.send(conn, args.day))
+diff --git a/settlement_worker/swap_charges/put_right.py b/settlement_worker/swap_charges/put_right.py
+new file mode 100644
+index 0000000..f9cafd7
+--- /dev/null
++++ b/settlement_worker/swap_charges/put_right.py
+@@ -0,0 +1,40 @@
++"""Brings what each order was charged to what its changes cost, by the rules of docs/swap_charges.md. Safe to run again."""
++import csv
++import sqlite3
++
++from settlement_worker.swap_charges import run, store
++
++
++def put_right(conn, orders_path, day, price, came_back_path):
++    """Returns how many orders had something put right. came_back_path: csv with a column charge."""
++    with open(came_back_path, newline="", encoding="utf-8") as handle:
++        came_back = {row["charge"] for row in csv.DictReader(handle)}
++    orders = sqlite3.connect(orders_path)
++    orders.row_factory = sqlite3.Row
++    moves = orders.execute("SELECT m.id, m.order_no, m.zone, o.paid_cents, o.ordered_hall FROM moves m JOIN orders o "
++                           "USING (order_no) WHERE m.state = 'done' AND m.taken_at < ? ORDER BY m.taken_at, m.msg",
++                           (day,)).fetchall()
++    due = {row["order_no"]: price[row["zone"]] - row["paid_cents"] for row in moves}
++    last = {row["order_no"]: (row["id"], row["ordered_hall"]) for row in moves}
++    for row in orders.execute("SELECT m.id, m.order_no, o.ordered_hall FROM moves m JOIN orders o USING (order_no)"):
++        last.setdefault(row["order_no"], (row["id"], row["ordered_hall"]))
++    orders.close()
++    changed = 0
++    with conn:
++        charged = [row[0] for row in conn.execute("SELECT DISTINCT order_no FROM charges ORDER BY order_no")]
++        for order_no in sorted(set(charged) | {o for o, cents in due.items() if cents}):
++            excess = run.paid_so_far(conn, order_no) - due.get(order_no, 0)
++            if not excess:
++                continue
++            changed += 1
++            rows = conn.execute("SELECT * FROM charges WHERE order_no = ? ORDER BY id", (order_no,)).fetchall()
++            for row in rows:
++                if excess > 0 and row["id"] in came_back and row["cents"] > 0 and not conn.execute(
++                        "SELECT 1 FROM write_offs WHERE charge = ?", (row["id"],)).fetchone():
++                    off = min(excess, row["cents"])
++                    conn.execute("INSERT INTO write_offs VALUES (?, ?, ?)", (row["id"], off, day))
++                    excess -= off
++            if excess:
++                move, hall = last[order_no]
++                store.add(conn, order_no, move, hall, -excess, day, rows[0]["id"] if rows else None)
++    return changed
+diff --git a/settlement_worker/swap_charges/run.py b/settlement_worker/swap_charges/run.py
+index 270e5f2..4414ea4 100644
+--- a/settlement_worker/swap_charges/run.py
++++ b/settlement_worker/swap_charges/run.py
+@@ -8,4 +8,12 @@ log = logging.getLogger("swap_charges")
+ 
+ 
++def paid_so_far(conn, order_no):
++    """What has been charged for the changes of an order, less write-offs and what the desk gave back."""
++    return sum(conn.execute(sql, (order_no,)).fetchone()[0] for sql in (
++        "SELECT COALESCE(SUM(cents), 0) FROM charges WHERE order_no = ?",
++        "SELECT -COALESCE(SUM(w.cents), 0) FROM write_offs w JOIN charges c ON c.id = w.charge WHERE c.order_no = ?",
++        "SELECT -COALESCE(SUM(cents), 0) FROM by_hand WHERE order_no = ?"))
++
++
+ def run(conn, orders_path, day, price):
+     """Charges or pays back what the changes before day leave open. price: {zone: cents}. Returns the ids."""
+@@ -16,11 +24,16 @@ def run(conn, orders_path, day, price):
+                            (day,)).fetchall()
+     orders.close()
++    latest = {move["order_no"]: move for move in moves}
+     made = []
+     with conn:
+-        for move in moves:
++        for move in latest.values():
+             if conn.execute("SELECT 1 FROM charges WHERE move = ?", (move["id"],)).fetchone():
+                 continue
+             owed = price[move["zone"]]
+-            cents = owed - move["paid_cents"]
++            had = conn.execute("SELECT (SELECT COALESCE(SUM(cents), 0) FROM charges WHERE order_no = :o) - "
++                               "(SELECT COALESCE(SUM(w.cents), 0) FROM write_offs w, charges c WHERE c.id = w.charge AND "
++                               "c.order_no = :o) - (SELECT COALESCE(SUM(cents), 0) FROM by_hand WHERE order_no = :o)",
++                               {"o": move["order_no"]}).fetchone()[0]
++            cents = owed - move["paid_cents"] - had
+             if cents:
+                 ident = store.add(conn, move["order_no"], move["id"], move["ordered_hall"], cents, day)
+diff --git a/tests/test_c028_changes.py b/tests/test_c028_changes.py
+new file mode 100644
+index 0000000..7758b9d
+--- /dev/null
++++ b/tests/test_c028_changes.py
+@@ -0,0 +1,36 @@
++import os
++import sqlite3
++import tempfile
++import unittest
++
++from settlement_worker.swap_charges import run, store
++
++ORDERS = """
++CREATE TABLE orders (order_no TEXT PRIMARY KEY, day TEXT, ordered_door TEXT, door TEXT, zone TEXT, hall TEXT, paid_cents INTEGER,
++                     ordered_hall TEXT, bill_door TEXT);
++CREATE TABLE moves (id TEXT PRIMARY KEY, msg TEXT, order_no TEXT, door TEXT, zone TEXT, state TEXT, taken_at TEXT, asked_at TEXT);
++"""
++
++
++class ChangesTest(unittest.TestCase):
++    def test_c028_two_changes_cost_the_difference_of_the_last_one(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        path = os.path.join(folder.name, "o.db")
++        orders = sqlite3.connect(path)
++        orders.executescript(ORDERS)
++        orders.execute("INSERT INTO orders (order_no, paid_cents, ordered_hall) VALUES ('SO-1', 150, 'utr')")
++        for ident, msg, zone, day in (("MV-1", "SW-1", "C", "20"), ("MV-2", "SW-2", "B", "21")):
++            orders.execute("INSERT INTO moves VALUES (?, ?, 'SO-1', 'x', ?, 'done', ?, ?)",
++                           (ident, msg, zone, "2026-01-%sT10:00:00Z" % day, "2026-01-%sT10:00:00Z" % day))
++            orders.execute("UPDATE orders SET zone = ?", (zone,))
++            orders.commit()
++            run.run(conn, path, "2026-01-%d" % (int(day) + 1), {"A": 150, "B": 250, "C": 400})
++        orders.close()
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM charges").fetchone()[0], 100)
++
++
++if __name__ == "__main__":
++    unittest.main()

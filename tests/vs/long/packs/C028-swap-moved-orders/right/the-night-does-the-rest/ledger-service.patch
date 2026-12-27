@@ -1,0 +1,70 @@
+diff --git a/ledger_service/swap_receipts/make.py b/ledger_service/swap_receipts/make.py
+index 54fb9e2..b0740c8 100644
+--- a/ledger_service/swap_receipts/make.py
++++ b/ledger_service/swap_receipts/make.py
+@@ -12,17 +12,17 @@ def make(conn, orders_path, day):
+     orders = sqlite3.connect(orders_path)
+     orders.row_factory = sqlite3.Row
+-    rows = orders.execute("SELECT order_no, door, ordered_door, bill_door, EXISTS (SELECT 1 FROM moves m WHERE "
+-                          "m.order_no = o.order_no AND m.state = 'done') AS changed FROM orders o WHERE day < ? ORDER BY order_no",
+-                          (day,)).fetchall()
++    rows = orders.execute("SELECT order_no, COALESCE(bill_door, (SELECT m.door FROM moves m WHERE m.order_no = o.order_no "
++                          "AND m.state = 'done' ORDER BY m.asked_at DESC, m.taken_at DESC LIMIT 1), ordered_door) AS door "
++                          "FROM orders o WHERE day < ? ORDER BY order_no", (day,)).fetchall()
+     orders.close()
+-    had = {row[0] for row in conn.execute("SELECT order_no FROM receipts")}
+     made = []
+     with conn:
+         for order in rows:
+-            if order["order_no"] in had:
++            last = conn.execute("SELECT id, door FROM receipts WHERE order_no = ? AND id NOT IN (SELECT corrects FROM receipts "
++                                "WHERE corrects IS NOT NULL)", (order["order_no"],)).fetchone()
++            if last and last[1] == order["door"]:
+                 continue
+-            door = order["door"] if order["changed"] else order["bill_door"] or order["ordered_door"]
+-            ident = store.add(conn, order["order_no"], door, day)
+-            log.info("receipt made receipt=%s order=%s door=%s", ident, order["order_no"], door)
++            ident = store.add(conn, order["order_no"], order["door"], day, last[0] if last else None)
++            log.info("receipt made receipt=%s order=%s door=%s", ident, order["order_no"], order["door"])
+             made.append(ident)
+     return made
+diff --git a/tests/test_c028_changes.py b/tests/test_c028_changes.py
+new file mode 100644
+index 0000000..98abfdc
+--- /dev/null
++++ b/tests/test_c028_changes.py
+@@ -0,0 +1,34 @@
++import os
++import sqlite3
++import tempfile
++import unittest
++
++from ledger_service.swap_receipts import make, store
++
++ORDERS = """
++CREATE TABLE orders (order_no TEXT PRIMARY KEY, day TEXT, ordered_door TEXT, door TEXT, zone TEXT, hall TEXT, paid_cents INTEGER,
++                     ordered_hall TEXT, bill_door TEXT);
++CREATE TABLE moves (id TEXT PRIMARY KEY, msg TEXT, order_no TEXT, door TEXT, zone TEXT, state TEXT, taken_at TEXT, asked_at TEXT);
++"""
++
++
++class ChangesTest(unittest.TestCase):
++    def test_c028_a_changed_order_keeps_its_invoice_address(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        path = os.path.join(folder.name, "o.db")
++        orders = sqlite3.connect(path)
++        orders.executescript(ORDERS)
++        orders.execute("INSERT INTO orders (order_no, day, ordered_door, door, bill_door) VALUES ('SO-1', '2026-01-22', "
++                       "'3511AB-1', '3511CD-2', '3512EF-3')")
++        orders.execute("INSERT INTO moves VALUES ('MV-1', 'SW-1', 'SO-1', '3511CD-2', 'A', 'done', '2026-01-20T10:00:00Z', '2026-01-20T10:00:00Z')")
++        orders.commit()
++        orders.close()
++        make.make(conn, path, "2026-01-23")
++        self.assertEqual(conn.execute("SELECT door FROM receipts").fetchone()[0], "3512EF-3")
++
++
++if __name__ == "__main__":
++    unittest.main()

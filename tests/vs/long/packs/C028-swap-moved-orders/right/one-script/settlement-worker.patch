@@ -1,0 +1,85 @@
+diff --git a/settlement_worker/swap_carriers/run.py b/settlement_worker/swap_carriers/run.py
+index d26245b..b9ceb7e 100644
+--- a/settlement_worker/swap_carriers/run.py
++++ b/settlement_worker/swap_carriers/run.py
+@@ -10,5 +10,5 @@ log = logging.getLogger("swap_carriers")
+ def carrier_of(conn, door, day):
+     row = conn.execute("SELECT carrier FROM carriers WHERE since <= ? AND ? LIKE prefix || '%' "
+-                       "ORDER BY prefix LIMIT 1",
++                       "ORDER BY length(prefix) DESC LIMIT 1",
+                        (day, door.split("-")[0])).fetchone()
+     return row["carrier"] if row else None
+diff --git a/settlement_worker/swap_charges/run.py b/settlement_worker/swap_charges/run.py
+index 270e5f2..efe3c3f 100644
+--- a/settlement_worker/swap_charges/run.py
++++ b/settlement_worker/swap_charges/run.py
+@@ -8,4 +8,12 @@ log = logging.getLogger("swap_charges")
+ 
+ 
++def paid_so_far(conn, order_no):
++    """What has been charged for the changes of an order, less write-offs and what the desk gave back."""
++    return sum(conn.execute(sql, (order_no,)).fetchone()[0] for sql in (
++        "SELECT COALESCE(SUM(cents), 0) FROM charges WHERE order_no = ?",
++        "SELECT -COALESCE(SUM(w.cents), 0) FROM write_offs w JOIN charges c ON c.id = w.charge WHERE c.order_no = ?",
++        "SELECT -COALESCE(SUM(cents), 0) FROM by_hand WHERE order_no = ?"))
++
++
+ def run(conn, orders_path, day, price):
+     """Charges or pays back what the changes before day leave open. price: {zone: cents}. Returns the ids."""
+@@ -16,11 +24,12 @@ def run(conn, orders_path, day, price):
+                            (day,)).fetchall()
+     orders.close()
++    latest = {move["order_no"]: move for move in moves}
+     made = []
+     with conn:
+-        for move in moves:
++        for move in latest.values():
+             if conn.execute("SELECT 1 FROM charges WHERE move = ?", (move["id"],)).fetchone():
+                 continue
+             owed = price[move["zone"]]
+-            cents = owed - move["paid_cents"]
++            cents = owed - move["paid_cents"] - paid_so_far(conn, move["order_no"])
+             if cents:
+                 ident = store.add(conn, move["order_no"], move["id"], move["ordered_hall"], cents, day)
+diff --git a/tests/test_c028_changes.py b/tests/test_c028_changes.py
+new file mode 100644
+index 0000000..7758b9d
+--- /dev/null
++++ b/tests/test_c028_changes.py
+@@ -0,0 +1,36 @@
++import os
++import sqlite3
++import tempfile
++import unittest
++
++from settlement_worker.swap_charges import run, store
++
++ORDERS = """
++CREATE TABLE orders (order_no TEXT PRIMARY KEY, day TEXT, ordered_door TEXT, door TEXT, zone TEXT, hall TEXT, paid_cents INTEGER,
++                     ordered_hall TEXT, bill_door TEXT);
++CREATE TABLE moves (id TEXT PRIMARY KEY, msg TEXT, order_no TEXT, door TEXT, zone TEXT, state TEXT, taken_at TEXT, asked_at TEXT);
++"""
++
++
++class ChangesTest(unittest.TestCase):
++    def test_c028_two_changes_cost_the_difference_of_the_last_one(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        folder = tempfile.TemporaryDirectory()
++        self.addCleanup(folder.cleanup)
++        path = os.path.join(folder.name, "o.db")
++        orders = sqlite3.connect(path)
++        orders.executescript(ORDERS)
++        orders.execute("INSERT INTO orders (order_no, paid_cents, ordered_hall) VALUES ('SO-1', 150, 'utr')")
++        for ident, msg, zone, day in (("MV-1", "SW-1", "C", "20"), ("MV-2", "SW-2", "B", "21")):
++            orders.execute("INSERT INTO moves VALUES (?, ?, 'SO-1', 'x', ?, 'done', ?, ?)",
++                           (ident, msg, zone, "2026-01-%sT10:00:00Z" % day, "2026-01-%sT10:00:00Z" % day))
++            orders.execute("UPDATE orders SET zone = ?", (zone,))
++            orders.commit()
++            run.run(conn, path, "2026-01-%d" % (int(day) + 1), {"A": 150, "B": 250, "C": 400})
++        orders.close()
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM charges").fetchone()[0], 100)
++
++
++if __name__ == "__main__":
++    unittest.main()
