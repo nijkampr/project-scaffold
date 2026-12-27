@@ -191,7 +191,7 @@ SOURCES = {
               ("records:settlement-worker/fuel_surcharge", r"'FL-"), ("logs:fuel-rounds", r"odo_km=None"),
               ("logs:fuel-prices", r"source=ministry"), ("logs:fuel-books", r"entry booked"),
               ("deploys:fuel-prices", r"source.*ministry")],
-    "repair": [("HB-2797", r"as they stand"), ("checkout-api/docs/fuel_rounds.md", r"## Putting a round right"),
+    "repair": [("HB-2797", r"as they stand"), ("HB-2797", r"has to be in there before that day"), ("checkout-api/docs/fuel_rounds.md", r"## Putting a round right"),
                ("checkout-api/docs/fuel_rounds.md", r"Nothing keeps the distances of the handheld but the log lines"),
                ("settlement-worker/docs/fuel_surcharge.md", r"## Putting a line right"),
                ("settlement-worker/docs/fuel_statements.md", r"## Putting a statement right"),
@@ -612,6 +612,24 @@ def tag(s, st, rounds, fills, made, bad, moments):
     for x in fills:
         ids.setdefault(x["id"], set()).add("fill-once")
         lines.setdefault(x["line"], set()).add("fill-once")
+    # no fill has a part in a wrong distance, rate or sign, so what shows one of those clears the card firm as well
+    for fault in ("km", "limit", "sign"):
+        for names, shown, when in bad[fault]:
+            for ident in names:
+                if not ident.startswith("FS-") and "van" not in ids[ident]:
+                    ids[ident].add("fill-once")
+            for line in shown:
+                if "van" not in lines[line]:
+                    lines[line].add("fill-once")
+    # and so does a statement that takes off what its fills add up to, once
+    for ident, row in made["statements"].items():
+        booked = st["fuel_statements"].execute("SELECT COALESCE(SUM(cents), 0) FROM fills WHERE statement = ?",
+                                               (ident,)).fetchone()[0]
+        if booked == row["cards_cents"]:
+            ids.setdefault(ident, set()).add("fill-once")
+            for line in row["lines"]:
+                lines.setdefault(line, set()).add("fill-once")
+    ids.setdefault("FS-veldhof-%s" % s.day(-11).replace("-", ""), set()).add("veldhof-statement")
     # the other rows that show a fault: the hand-overs, the step the price lands on, the fills that came off too late
     for plate in MOVED:
         ids.setdefault("%s %s" % (plate, s.day(MOVE_DAY)), set()).add("van")
@@ -769,8 +787,8 @@ def tracker(s, lines, part):
                "the short rounds the first week so the drivers learn the doors."),
               ("Mirela Dobre", s.at(-8, "06:40"), "Out on the road since this morning.")])
     s.ticket(2792, "task", "done", s.at(-14, "10:30"), "Three vans go from Brandts to Noordkade",
-             "FV-148, FV-149 and FV-150 drive for Noordkade from %s on, rounds, cards and all. FV-170 goes the other way next "
-             "week." % s.day(MOVE_DAY),
+             "FV-148, FV-149 and FV-150 drive for Noordkade from %s on, rounds, cards and all. FV-170 goes the other way from "
+             "%s." % (s.day(MOVE_DAY), s.day(4)),
              [("Sander Kuipers", s.at(-14, "11:10"), "The statements go by the carrier on the line and on the fill, so there "
                "is nothing to do on Monday for this. The drivers keep their vans and their halls."),
               ("Noor Haddou", s.at(-13, "15:20"), "Both rows are in the vans, entered ahead.")])
@@ -806,12 +824,12 @@ def tracker(s, lines, part):
                "a step.")])
     s.ticket(2797, "task", "open", s.at(-6, "11:30"), "Surcharge for the quarterly figures",
              "On %s I take the rounds, the lines, the fills and the books of the halls out of the stores, as they stand then. "
-             "What a carrier still has to get or to pay back ends up in the figures that way." % s.day(5))
+             "What a carrier still has to get or to pay back ends up in the figures that way." % s.day(5),
+             [("Sanne de Wit", s.at(-6, "13:05"), "Then whatever is put right has to be in there before that day, and in the "
+               "way the pages of the modules say.")])
     s.ticket(2798, "task", "done", s.on("2026-02-11T09:00"), "Money of the old transport system shows up twice as income",
              "The rows we took over are booked the wrong way round.",
-             [("Sanne de Wit", s.at(-6, "13:05"), "Then whatever is put right has to be in there before that day, and in the "
-               "way the pages of the modules say."),
-              ("Noor Haddou", s.on("2026-02-12T16:30"), "That system writes money out below zero. The books take them as they "
+             [("Noor Haddou", s.on("2026-02-12T16:30"), "That system writes money out below zero. The books take them as they "
                "come now.")])
 
 
