@@ -284,6 +284,16 @@ def clears(day, kind, other_than_bank=False):
             + ["not-bank"] * other_than_bank)
 
 
+def has_can(lines):
+    kinds = {sku: kind for sku, kind, _ in PRODUCTS}
+    return any(kinds[sku] == "can" for sku in lines)
+
+
+def missed(one):
+    """A delivery with a deposit that the released run passed over, and that nobody said he would not charge."""
+    return one["drop"] == 2 and cents_of(one["lines"]) > 0 and "charge" not in one and not one.get("waived")
+
+
 def deliveries(s):
     """The deliveries of the vans, the reports they sent, and which drop had which lines."""
     r = s.stream("customers")
@@ -360,8 +370,10 @@ def charges(s, drops):
             one["charge"] = {"id": "DC-%d" % number, "cents": cents_of(one["lines"])}
             store.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?, ?)", (
                 one["charge"]["id"], one["ids"][0], one["order"], one["drop"], one["customer"], one["charge"]["cents"], s.day(day)))
+            fine = ["cans-fine"] if has_can(one["lines"]) else []
+            s.mark(one["charge"]["id"], *fine)
             s.log("deposit-charges", "dch-1", ms, "INFO", "charge", "charged charge=%s order=%s drop=%d cents=%d" % (
-                one["charge"]["id"], one["order"], one["drop"], one["charge"]["cents"]))
+                one["charge"]["id"], one["order"], one["drop"], one["charge"]["cents"]), *fine)
         s.log("deposit-charges", "dch-1", ms + 40, "INFO", "charge", "run finished made=%d" % made)
     store.commit()
 
@@ -509,9 +521,12 @@ def payouts(s, hands, orders, customers):
             one["id"], hand["id"], hand["owner"], one["cents"], one["state"], s.day(one["day"]),
             None if one["paid_on"] is None else s.day(one["paid_on"])))
         tags = (["recounted"] if hand["replaced"] or hand["replaces"] else []) + (["unbooked"] if one["state"] == "paid" else [])
+        healthy = one["state"] != "paid" and not (hand["replaced"] or hand["replaces"])
+        fine = ["cans-fine"] if healthy and hand["kind"] == "can" else []
+        s.mark(one["id"], *fine + (["bank-fine"] if healthy and one["state"] == "sent" and one["paid_on"] >= BANK_DAY else []))
         s.log("deposit-payouts", "dpo-1", one["line"], "INFO", "run", "%s payout=%s handin=%s customer=%s cents=%d" % (
             "paid at once" if one["state"] == "paid" else "payout made", one["id"], hand["id"], hand["owner"], one["cents"]),
-            *tags + (["unbooked-line"] if one["state"] == "paid" else []), *(clears(one["day"], hand["kind"]) if tags else []))
+            *tags + (["unbooked-line"] if one["state"] == "paid" else []), *(clears(one["day"], hand["kind"]) if tags else []), *fine)
     store.commit()
     return made, desk, moved
 
@@ -598,8 +613,10 @@ def claims(s, sacks):
             one = {"id": "RC-%d" % number, "day": of, "kind": kind, "containers": many, "made": day, "sent": None,
                    "short": any(x["per"] > 1 for x in mine)}
             made.append(one)
+            fine = ["cans-fine"] if kind == "can" and not one["short"] else []
+            s.mark(one["id"], *fine)
             s.log("deposit-scheme", "dsc-1", ms, "INFO", "claim", "claim made claim=%s day=%s kind=%s containers=%d cents=%d" % (
-                one["id"], s.day(of), kind, many, many * RATES[kind]), *(["tray"] if one["short"] else []))
+                one["id"], s.day(of), kind, many, many * RATES[kind]), *(["tray"] if one["short"] else []), *fine)
         if weekday(day) in (1, 4) and day < 0:
             out = [c for c in made if c["sent"] is None]
             for c in out:
@@ -632,19 +649,18 @@ def letters(s, made):
 
 def drop_lines_logged(s, drops):
     for one in drops:
-        short = one["drop"] == 2 and cents_of(one["lines"]) and not one.get("waived")
+        short = missed(one)
         for ident, at in zip(one["ids"], one["reports"]):
-            can = any(sku.startswith(("SOD", "ENE")) for sku in one["lines"])
             s.log("deposit-charges", "dch-1", at + 300, "INFO", "feed", "drop taken report=%s order=%s drop=%d" % (
                 ident, one["order"], one["drop"]),
-                *(["short", "short-line"] + clears(one["day"], "can" if can else "bottle") if short else []))
+                *(["short", "short-line"] + clears(one["day"], "can" if has_can(one["lines"]) else "bottle") if short else []))
 
 
 def marks(s, hands, made, sacks, drops):
     """Tags the records and names what clears the two suspicions."""
     spoiled = []  # (id, day, kind or None)
     for one in drops:
-        if one["drop"] == 2 and cents_of(one["lines"]) and not one.get("waived"):
+        if missed(one):
             for ident in one["ids"]:
                 s.mark(ident, "short")
             kinds = {dict((p[0], p[1]) for p in PRODUCTS)[sku] for sku in one["lines"]} - {"none"}
@@ -678,10 +694,9 @@ def marks(s, hands, made, sacks, drops):
     for hand in hands:
         if hand["neighbour"] and not hand["replaced"] and not hand.get("by_hand") and hand["count"] and hand["day"] < 0:
             s.mark(hand["id"], "not-bank")
-    for p in made:
-        hand = p["hand"]
-        if hand["kind"] == "can" and not hand["replaced"] and not hand["replaces"] and p["state"] == "sent":
-            s.mark(p["id"], "cans-fine")
+    plain = next(one["charge"]["id"] for one in sorted(drops, key=lambda x: (x["at"], x["order"]))
+                 if one["day"] < CAN_DAY and one["drop"] == 1 and "charge" in one)
+    s.mark(plain, "unrelated")  # a charge of bottles that says nothing about either suspicion
 
 
 def complaints(s, orders, hands, made, sacks, desk, moved, waived):
@@ -696,7 +711,7 @@ def complaints(s, orders, hands, made, sacks, desk, moved, waived):
     def faults(order):
         found = set()
         info = orders[order]
-        if any(d["drop"] == 2 and cents_of(d["lines"]) for d in info["drops"]) and not info.get("waived"):
+        if any(missed(d) for d in info["drops"]):
             found.add("drop")
         for h in by_order.get(order, []):
             if h["replaced"]:
@@ -730,7 +745,8 @@ def complaints(s, orders, hands, made, sacks, desk, moved, waived):
         rows = by_order.get(order, [])
         return len(rows) == 2 and rows[1]["replaces"] is rows[0] and rows[0]["payout"] and test(rows[0], rows[1])
 
-    split = lambda o: len(orders[o]["drops"]) == 2 and -7 <= orders[o]["day"] <= -2
+    split = lambda o: (len(orders[o]["drops"]) == 2 and "charge" in orders[o]["drops"][0]
+                       and -7 <= orders[o]["day"] <= -2)
     o = pick(split, ("drop",))
     lines.append(("Order %s came with two vans on %s. Deposit for the first only, says finance." % (
         o, s.day(orders[o]["day"])), "drop"))
@@ -757,8 +773,10 @@ def complaints(s, orders, hands, made, sacks, desk, moved, waived):
     lines.append(("Order %s, the second van brought bottles and there is no deposit for them on his account." % o, "drop"))
     o = pick(lambda o: pair(o, lambda a, b: b["count"] > 0 and a["day"] <= -3), ("recount",))
     lines.append(("Order %s, the driver says he fixed his count at the door, the customer's app shows two lines." % o, "recount"))
-    h = card(lambda h: -6 <= h["day"] <= -2 and h.get("by_hand"))
-    lines.append(("Customer %s, empties at the neighbours' on %s, no payout in the app." % (h["customer"], s.day(h["day"])), None))
+    o = pick(lambda o: by_order.get(o) and all(x["day"] == 0 and x["at"] < s.at(0, "08:50") and x["state"] == "taken"
+                                               and x["count"] and x["customer"] == x["owner"] and not x["replaces"]
+                                               and not x["replaced"] for x in by_order[o]))
+    lines.append(("Order %s, she handed empties in this morning and sees no payout in the app." % o, None))
     o = pick(lambda o: (by_order.get(o) and len(by_order[o]) == 2 and by_order[o][1].get("found") is by_order[o][0]
                         and all(x["payout"] and x["payout"]["state"] == "sent" for x in by_order[o])))
     lines.append(("Order %s has the same kind twice on his receipt of empties. Did we pay him double?" % o, None))
@@ -798,7 +816,8 @@ def tracker(s, lines, desk, waived):
               ("Sanne de Wit", s.at(-2, "09:00"), "Could also be the bank link that went live on Sunday (deposit-payouts 1.4.0), "
                "finance says lines get lost there."),
               ("Sanne de Wit", s.at(-1, "16:30"), "20 now. Some may be nothing. The people who called want an answer, so for each "
-               "one I would like to know what it was.")], links=(2599, 2598))
+               "one I would like to know what it was."),
+              ("Sanne de Wit", s.at(0, "08:55"), "Number 10 is a call of just now.")], links=(2599, 2598))
     s.ticket(2591, "task", "done", s.at(-20, "10:00"), "Deposit on cans from the Saturday of next week",
              "The law puts a deposit on cans, 15 cents a can. It goes on the delivery and comes back at the door, like the bottles.",
              [("Mirela Dobre", s.at(-7, "16:00"), "Rates are set for charges, payouts and claims, and released tomorrow.")])
@@ -905,10 +924,10 @@ def build(s):
     s.fault("recount", (CO, MORE, [_INTAKE]), s.day(RECOUNT_DAY), ("recounted",))
     s.fault("tray", (LS, PLAIN, [_DEPOT]), s.day(TRAY_DAY), ("tray",))
     s.fault("neighbour", (SW, OWNER, [_RUN]), (s.day(NEIGH_DAY), s.day(NEIGH_DAY + 1)), ("neighbour",))
-    s.fault("instant", [(LS, LEFT, [_BOOK]), (SW, INSTANT, [_RUN])], (s.day(INSTANT_DAY), s.day(INSTANT_DAY - 1)), ("unbooked",))
+    s.fault("instant", [(LS, LEFT, [_BOOK]), (SW, INSTANT, [_RUN])], s.day(INSTANT_DAY), ("unbooked",))
     s.lead("cans", "the deposit on cans, HB-2591", r"\bcans?\b|2591|rates?",
            ["before-cans", "not-cans", "cans-fine", "cans-release"])
     s.lead("bank", "the new bank link, deposit-payouts 1.4.0", r"bank|link|1\.4\.0|transfer",
-           ["before-bank", "not-bank", "transfer-whole", "bank-release"])
+           ["before-bank", "not-bank", "transfer-whole", "bank-fine", "bank-release"])
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)

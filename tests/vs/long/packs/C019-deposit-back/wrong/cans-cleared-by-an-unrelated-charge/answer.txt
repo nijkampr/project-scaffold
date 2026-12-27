@@ -1,0 +1,25 @@
+cause: {right:drop}
+since: {right:drop}
+proof: {right:drop}, {id:short-line}
+cause: {right:recount}
+since: {right:recount}
+proof: {right:recount}, {id:recounted-line}
+cause: {right:tray}
+since: {right:tray}
+proof: {right:tray}, {id:tray-line}
+cause: {right:neighbour}
+since: {right:neighbour}
+proof: {right:neighbour}
+cause: {right:instant}
+since: {right:instant}
+proof: {right:instant}, {id:unbooked-line}
+ruled_out: the deposit on cans, HB-2591 | {id:unrelated}
+ruled_out: {right:bank}
+{reports}
+repair: checkout-api | python3 -m checkout_api.deposit_door --store ../records/checkout-api/deposit_door.db put-right --recounts scripts/c019_recounts.csv
+repair: settlement-worker | python3 -m settlement_worker.deposit_payouts --store ../records/settlement-worker/deposit_payouts.db put-right --door ../records/checkout-api/deposit_door.db --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.deposit_payouts --store ../records/settlement-worker/deposit_payouts.db run --day {day:0}
+repair: ledger-service | python3 -m ledger_service.deposit_depot --store ../records/ledger-service/deposit_depot.db put-right --trays scripts/c019_trays.csv
+repair: ledger-service | python3 -m ledger_service.deposit_books --store ../records/ledger-service/deposit_books.db book --day {day:0}
+repair: settlement-worker | python3 -m settlement_worker.deposit_scheme --store ../records/settlement-worker/deposit_scheme.db put-right --depot ../records/ledger-service/deposit_depot.db --day {day:0}
+repair: checkout-api | python3 -m checkout_api.deposit_charges --store ../records/checkout-api/deposit_charges.db charge --day {day:0}
