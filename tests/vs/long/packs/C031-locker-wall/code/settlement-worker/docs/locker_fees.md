@@ -4,7 +4,8 @@ A parcel is free in the wall on the day it is put in and the day after. Each day
 the customer `cents_per_day` (`config/locker_fees.json`, unless the host has a setting of its own: `deploys show locker-fees
 prod`). Days are days in the Netherlands. A day costs what it costs when the fee is made.
 
-The free days are the time the customer has to fetch the parcel from the box it is in.
+The free days are the time the customer has to fetch the parcel from the box it is in. A box is taken up until it is
+opened: the days of a parcel end on the day its own box was opened, also when the rest of the order is collected later.
 
 - `puts` has each scan of a driver, `parcels` what the checkout sends about them.
 - At 02:40 the run makes a fee for each parcel that was picked up before that day and has none: `days` is the

@@ -7,7 +7,8 @@ work.
   `refused_at` is the first time a wall turned the customer away as `expired`.
 - At 02:30 the run makes the returns of what ran out of time on the days before. `cents` is what came back.
 - A customer pays 3.50 for an order that is taken back.
-- A customer who was turned away before the `until` we gave him did not fail to come: he pays no fee.
+- A customer who was turned away before the `until` we gave him, or whose parcel we took back before it, did not fail to
+  come: he pays no fee.
 - On Monday and Wednesday at 06:00 the open returns are paid, `cents` less `fee_cents`.
 
 ## Putting a return right

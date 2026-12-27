@@ -7,8 +7,8 @@ log = logging.getLogger("share")
 
 
 def share_of(cents):
-    """The half of a fee that goes to the shop."""
-    return cents // 2
+    """The half of a fee that goes to the shop, the odd cent with it."""
+    return (cents + 1) // 2
 
 
 def run(conn, day):

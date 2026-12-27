@@ -1,10 +1,10 @@
 diff --git a/scripts/c031_locker_fees.py b/scripts/c031_locker_fees.py
 new file mode 100644
-index 0000000..51ff027
+index 0000000..3eaa727
 --- /dev/null
 +++ b/scripts/c031_locker_fees.py
 @@ -0,0 +1,9 @@
-+"""Puts the records of locker_fees right: python3 scripts/c031_locker_fees.py STORE DAY"""
++"""Puts the records of locker_fees right: python3 scripts/c031_locker_fees.py STORE DAY MORE"""
 +import os
 +import sys
 +
@@ -12,7 +12,7 @@ index 0000000..51ff027
 +
 +from settlement_worker.locker_fees import right, store  # noqa: E402
 +
-+print(right.run(store.connect(sys.argv[1]), sys.argv[2]))
++print(right.run(store.connect(sys.argv[1]), sys.argv[2], sys.argv[3]))
 diff --git a/scripts/c031_locker_returns.py b/scripts/c031_locker_returns.py
 new file mode 100644
 index 0000000..436037c
@@ -28,13 +28,21 @@ index 0000000..436037c
 +from settlement_worker.locker_returns import right, store  # noqa: E402
 +
 +print(right.run(store.connect(sys.argv[1]), sys.argv[2]))
+diff --git a/scripts/c031_opened.csv b/scripts/c031_opened.csv
+new file mode 100644
+index 0000000..f8b51e9
+--- /dev/null
++++ b/scripts/c031_opened.csv
+@@ -0,0 +1,176 @@
++{sheet:opened}
 diff --git a/settlement_worker/locker_fees/right.py b/settlement_worker/locker_fees/right.py
 new file mode 100644
-index 0000000..ea06227
+index 0000000..a9794a3
 --- /dev/null
 +++ b/settlement_worker/locker_fees/right.py
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,32 @@
 +"""Takes back the storage of the days before a parcel was moved (docs/locker_fees.md, "Putting a fee right")."""
++import csv
 +import logging
 +
 +from settlement_worker.locker_fees.run import date_of, start_of
@@ -42,13 +50,15 @@ index 0000000..ea06227
 +log = logging.getLogger("right")
 +
 +
-+def run(conn, day):
-+    """Returns how many fees were put right."""
++def run(conn, day, path):
++    """Returns how many fees were put right. path: when each box of an order of two was opened, out of the log lines."""
++    with open(path, encoding="utf-8", newline="") as handle:
++        opened = {row["parcel"]: row["at"] for row in csv.DictReader(handle)}
 +    done = 0
 +    with conn:
 +        for fee in conn.execute("SELECT f.*, p.done_at FROM fees f JOIN parcels p ON p.id = f.parcel WHERE f.state != "
 +                                "'dropped' ORDER BY f.id").fetchall():
-+            days = (date_of(fee["done_at"]) - date_of(start_of(conn, fee["parcel"]))).days - 1
++            days = (date_of(opened.get(fee["parcel"], fee["done_at"])) - date_of(start_of(conn, fee["parcel"]))).days - 1
 +            right = max(0, days) * (fee["cents"] // fee["days"])
 +            if right >= fee["cents"]:
 +                continue
@@ -84,10 +94,10 @@ index a1e5d5a..f5e67bb 100644
  
 diff --git a/settlement_worker/locker_returns/right.py b/settlement_worker/locker_returns/right.py
 new file mode 100644
-index 0000000..f27d33f
+index 0000000..cf440e7
 --- /dev/null
 +++ b/settlement_worker/locker_returns/right.py
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,36 @@
 +"""Takes back the fees beyond one for an order (docs/locker_returns.md, "Putting a return right")."""
 +import logging
 +
@@ -99,7 +109,8 @@ index 0000000..f27d33f
 +def run(conn, day):
 +    """Returns how many orders were put right."""
 +    orders = [o for o, in conn.execute("SELECT order_no FROM returns WHERE state != 'called_off' GROUP BY order_no "
-+                                       "HAVING COUNT(*) > 1 ORDER BY order_no").fetchall()]
++                                       "ORDER BY order_no").fetchall()]
++    taken = {o for o, in conn.execute("SELECT order_no FROM parcels WHERE state = 'expired' AND done_at < until")}
 +    done = 0
 +    with conn:
 +        for order in orders:
@@ -108,7 +119,7 @@ index 0000000..f27d33f
 +            back = conn.execute("SELECT COALESCE(SUM(p.cents), 0) FROM repayments p JOIN returns r ON r.id = p.ret WHERE "
 +                                "r.order_no = ?", (order,)).fetchone()[0]
 +            paid = sum(r["fee_cents"] for r in rows if r["state"] == "sent") - back
-+            due = FEE if any(r["fee_cents"] for r in rows) else 0
++            due = FEE if any(r["fee_cents"] for r in rows) and order not in taken else 0
 +            left = max(0, due - paid)
 +            for row in rows:
 +                if row["state"] == "open" and row["fee_cents"] != min(left, row["fee_cents"]):

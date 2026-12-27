@@ -75,92 +75,26 @@ index 0000000..d8c3156
 +            done += 1
 +    log.info("put right returns=%d", done)
 +    return done
-diff --git a/ledger_service/locker_shares/__main__.py b/ledger_service/locker_shares/__main__.py
-index feb26be..b334692 100644
---- a/ledger_service/locker_shares/__main__.py
-+++ b/ledger_service/locker_shares/__main__.py
-@@ -3,5 +3,5 @@ import argparse
- import sys
- 
--from ledger_service.locker_shares import share, statement, store
-+from ledger_service.locker_shares import right, share, statement, store
- 
- 
-@@ -12,8 +12,11 @@ def main(argv=None, out=sys.stdout):
-     for name, text in (("book", "the entries for what came in"), ("close", "the statements of the week before a Monday")):
-         sub.add_parser(name, help=text).add_argument("--day", required=True)
-+    sub.add_parser("put-right", help="gives the shops the odd cents").add_argument("--day", required=True)
-     args = parser.parse_args(argv)
-     conn = store.connect(args.store)
-     if args.command == "book":
-         out.write("%d booked\n" % len(share.run(conn, args.day)))
-+    elif args.command == "put-right":
-+        out.write("%d put right\n" % right.run(conn, args.day))
-     else:
-         out.write("%d statements\n" % len(statement.close(conn, args.day)))
-diff --git a/ledger_service/locker_shares/right.py b/ledger_service/locker_shares/right.py
+diff --git a/tests/test_c031_called_off.py b/tests/test_c031_called_off.py
 new file mode 100644
-index 0000000..f5012ee
+index 0000000..b11c6d1
 --- /dev/null
-+++ b/ledger_service/locker_shares/right.py
-@@ -0,0 +1,30 @@
-+"""Gives the shops the odd cents (docs/locker_shares.md, "Putting a share right")."""
-+import datetime as dt
-+import logging
-+
-+from ledger_service.locker_shares import store
-+from ledger_service.locker_shares.share import share_of
-+
-+log = logging.getLogger("right")
-+
-+
-+def run(conn, day):
-+    """Returns how many shares were put right."""
-+    done = 0
-+    with conn:
-+        rows = conn.execute("SELECT s.*, i.cents AS fee_cents FROM shares s JOIN incoming i ON i.fee = s.fee WHERE s.corrects "
-+                            "IS NULL ORDER BY s.id").fetchall()
-+        for row in rows:
-+            have = conn.execute("SELECT SUM(cents) FROM shares WHERE fee = ?", (row["fee"],)).fetchone()[0]
-+            short = share_of(row["fee_cents"]) - have
-+            if short <= 0:
-+                continue
-+            then = dt.date.fromisoformat(row["day"])
-+            week = str(then - dt.timedelta(days=then.weekday()))
-+            if conn.execute("SELECT 1 FROM statements WHERE shop = ? AND week = ?", (row["shop"], week)).fetchone():
-+                continue
-+            else:
-+                conn.execute("UPDATE shares SET cents = cents + ? WHERE id = ?", (short, row["id"]))
-+            done += 1
-+    log.info("put right shares=%d", done)
-+    return done
-diff --git a/ledger_service/locker_shares/share.py b/ledger_service/locker_shares/share.py
-index 7b8796d..879beec 100644
---- a/ledger_service/locker_shares/share.py
-+++ b/ledger_service/locker_shares/share.py
-@@ -8,6 +8,6 @@ log = logging.getLogger("share")
- 
- def share_of(cents):
--    """The half of a fee that goes to the shop."""
--    return cents // 2
-+    """The half of a fee that goes to the shop, the odd cent with it."""
-+    return (cents + 1) // 2
- 
- 
-diff --git a/tests/test_c031_odd_cent.py b/tests/test_c031_odd_cent.py
-new file mode 100644
-index 0000000..8ff4d66
---- /dev/null
-+++ b/tests/test_c031_odd_cent.py
-@@ -0,0 +1,12 @@
++++ b/tests/test_c031_called_off.py
+@@ -0,0 +1,18 @@
 +import unittest
 +
-+from ledger_service.locker_shares.share import share_of
++from ledger_service.locker_books import book, store
 +
 +
-+class OddCentTest(unittest.TestCase):
-+    def test_the_odd_cent_is_the_shops(self):
-+        self.assertEqual([share_of(c) for c in (75, 100, 225)], [38, 50, 113])
++class CalledOffTest(unittest.TestCase):
++    def test_a_called_off_return_costs_nothing(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        conn.execute("INSERT INTO incoming VALUES ('m-1', 'return', 'RT-1', 'TL1', 'hoorn', '2026-01-20')")
++        book.run(conn, "2026-01-21", 125)
++        conn.execute("INSERT INTO incoming VALUES ('m-2', 'undo', 'RT-1', 'TL1', 'hoorn', '2026-01-21')")
++        book.run(conn, "2026-01-22", 125)
++        self.assertEqual(conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 0)
 +
 +
 +if __name__ == "__main__":

@@ -1,9 +1,9 @@
 cause: {right:clock}
 since: {right:clock}
 proof: {right:clock}
-cause: {right:retry}
-since: {right:retry}
-proof: {right:retry}
+cause: {right:round}
+since: {right:round}
+proof: {right:round}
 cause: {right:restock}
 since: {right:restock}
 proof: {right:restock}
@@ -13,9 +13,9 @@ proof: {right:moved}
 cause: {right:undo}
 since: {right:undo}
 proof: {right:undo}
-cause: {right:share}
-since: {right:share}
-proof: {right:share}
+cause: {right:slow}
+since: {right:slow}
+proof: {right:slow}
 ruled_out: {right:chilled}
 ruled_out: {right:text}
 {reports}

@@ -12,7 +12,6 @@ from checkout_api.locker_extend import store as extend_store
 from checkout_api.locker_reminders import store as remind_store
 from ledger_service.locker_books import store as book_store
 from ledger_service.locker_rent import store as rent_store
-from ledger_service.locker_shares import store as share_store
 from settlement_worker.locker_fees import store as fee_store
 from settlement_worker.locker_returns import store as return_store
 
@@ -100,32 +99,40 @@ class Item(unittest.TestCase):
             "LP-K0": "2026-01-22T09:00:00", "LP-K1": "2026-03-29T22:30:00", "LP-K2": "2026-07-22T22:30:00",
             "LP-B0": "2026-01-22T10:00:00", "LP-B1": "2026-03-30T00:30:00", "LP-B2": "2026-07-23T00:30:00"})
 
-    # -- a message that comes twice -----------------------------------------------------------------
+    # -- two boxes ----------------------------------------------------------------------------------
 
     def two_boxes(self, conn):
         for order, wall in (("TL-1", "W-01"), ("TL-2", "W-02")):
             for n, box in enumerate((3, 4)):
                 self.put(conn, "%s-%d" % (order, box), order, wall, box, "2026-01-20T09:00:0%dZ" % n)
 
-    def state(self, conn, order):
-        return {r["box"]: r["state"] for r in conn.execute("SELECT * FROM parcels WHERE order_no = ?", (order,))}
-
-    def test_cause_retry_the_same_box_twice_is_one_box(self):
+    def test_cause_slow_a_box_ends_the_day_it_is_opened(self):
         conn = self.walls()
         self.two_boxes(conn)
-        for n, at in enumerate(("17:00:00", "17:00:06", "17:02:30")):
-            self.open(conn, "m-%d" % n, "TL-1", "W-01", 3, "2026-01-20T%sZ" % at)
-        self.assertEqual(self.state(conn, "TL-1")[4], "waiting")
+        self.open(conn, "m-1", "TL-1", "W-01", 4, "2026-01-20T17:00:00Z")
+        self.open(conn, "m-2", "TL-2", "W-02", 3, "2026-01-20T17:00:00Z")
+        self.assertEqual([r["state"] for r in conn.execute("SELECT state FROM parcels WHERE box = 3 AND order_no = 'TL-1'")],
+                         ["waiting"])
+        self.open(conn, "m-3", "TL-1", "W-01", 3, "2026-01-22T08:00:00Z")
+        self.open(conn, "m-4", "TL-2", "W-02", 4, "2026-01-22T08:00:00Z")
+        self.assertEqual({r["id"]: (r["state"], r["done_at"][:10]) for r in conn.execute("SELECT * FROM parcels")}, {
+            "TL-1-3": ("collected", "2026-01-22"), "TL-1-4": ("collected", "2026-01-20"),
+            "TL-2-3": ("collected", "2026-01-20"), "TL-2-4": ("collected", "2026-01-22")})
 
-    def test_cause_retry_two_boxes_are_both_opened(self):
-        conn = self.walls()
-        self.two_boxes(conn)
-        for n, (order, wall, box, at) in enumerate((("TL-1", "W-01", 3, "17:00:00"), ("TL-1", "W-01", 4, "17:00:05"),
-                                                    ("TL-2", "W-02", 4, "17:00:00"), ("TL-2", "W-02", 4, "17:00:07"),
-                                                    ("TL-2", "W-02", 3, "19:00:00"), ("TL-2", "W-02", 3, "19:00:08"))):
-            self.open(conn, "m-%d" % n, order, wall, box, "2026-01-20T%sZ" % at)
-        self.assertEqual((self.state(conn, "TL-1"), self.state(conn, "TL-2")),
-                         ({3: "collected", 4: "collected"}, {3: "collected", 4: "collected"}))
+    # -- the round of the morning -------------------------------------------------------------------
+
+    def test_cause_round_what_still_has_time_stays(self):
+        path = self.store(code_store)
+        conn = code_store.connect(path)
+        self.addCleanup(conn.close)
+        for sql, values in BOTH:
+            conn.execute(sql, values)
+        conn.commit()
+        self.put(conn, "LP-1", "TL-1", "W-01", 3, "2026-01-20T09:00:00Z")
+        self.put(conn, "LP-2", "TL-2", "W-01", 4, "2026-01-19T23:00:00Z")
+        helpers.play("checkout-api", path, [["checkout_api.locker_codes", "--store", path, "expire", "--day", "2026-01-22"]])
+        self.assertEqual(self.rows(path, "SELECT id, state FROM parcels ORDER BY id"),
+                         [("LP-1", "waiting"), ("LP-2", "expired")])
 
     # -- one fee for an order -----------------------------------------------------------------------
 
@@ -183,17 +190,6 @@ class Item(unittest.TestCase):
         self.assertEqual(self.rows(path, "SELECT ref, SUM(cents) FROM entries GROUP BY ref HAVING SUM(cents) != 0"),
                          [("RT-1", -125)])
 
-    # -- the odd cent -------------------------------------------------------------------------------
-
-    def test_cause_share_the_odd_cent_is_the_shops(self):
-        path = self.store(share_store)
-        came = [("INSERT INTO incoming VALUES (?, 'TL-1', 'hoorn', ?, '2026-01-20')", ("SF-%d" % n, cents))
-                for n, cents in enumerate((75, 100, 225, 1, 150), 1)]
-        helpers.play("ledger-service", path, [came, ["ledger_service.locker_shares", "--store", path, "book", "--day",
-                                                     "2026-01-20"]])
-        self.assertEqual(self.rows(path, "SELECT SUM(cents) FROM shares GROUP BY fee ORDER BY fee"),
-                         [(38,), (50,), (113,), (1,), (75,)])
-
     # -- the same fault where nobody complained yet -------------------------------------------------
 
     def test_sibling_a_longer_time_at_a_wall(self):
@@ -230,13 +226,14 @@ class Item(unittest.TestCase):
 
     def test_repair_of_the_lockers(self):
         """The records each fault has spoiled, and under "" what no repair may do to any."""
-        on = lambda check, name: lambda before, after: check(before[name], after[name])
+        on = lambda check, name, *more: lambda before, after: check(before[name], after[name], *more)
         helpers.CASE.repaired({
             "": lambda before, after: (self.parcels_stay(before["locker_codes"], after["locker_codes"]),
-                                       self.sent_stays(before, after)),
-            "clock": on(self.check_clock, "locker_codes"), "retry": on(self.check_retry, "locker_codes"),
-            "restock": on(self.check_one_fee, "locker_returns"), "moved": on(self.check_storage, "locker_fees"),
-            "undo": on(self.check_books, "locker_books"), "share": on(self.check_shares, "locker_shares")})
+                                       self.sent_stays(before, after),
+                                       self.other_fees_stay(before["locker_fees"], after["locker_fees"])),
+            "clock": on(self.check_clock, "locker_codes"), "round": on(self.check_one_fee, "locker_returns", True),
+            "restock": on(self.check_one_fee, "locker_returns", False), "moved": on(self.check_storage, "locker_fees", "moved"),
+            "slow": on(self.check_storage, "locker_fees", "slow"), "undo": on(self.check_books, "locker_books")})
 
     def world(self):
         return helpers.CASE.scene.truth_world
@@ -245,14 +242,16 @@ class Item(unittest.TestCase):
         return helpers.CASE.scene.day(0)
 
     def parcels_stay(self, old, new):
-        """A parcel that was in no wrong stays as it is, the night may close one whose time ends today. No push is lost, and
-        each new one says what the wall has to read."""
+        """A parcel that was in no wrong stays as it is, the night may close one whose time ends today. When a box of two was
+        emptied may be put right. No push is lost, and each new one says what the wall has to read."""
         was, now = rows(old, "parcels"), rows(new, "parcels")
-        half = {p["id"] for p in self.world().parcels if p["half"]}
+        split = {p["id"] for p in self.world().parcels if p["order"]["split"]}
         over = {k for k, r in was.items() if r["state"] == "waiting" and r["until"][:10] <= self.today()}
         for ident in over:
             was[ident].update(state=now[ident]["state"], done_at=now[ident]["done_at"])
-        self.assertEqual({k: v for k, v in now.items() if k not in half}, {k: v for k, v in was.items() if k not in half})
+        for ident in split:
+            was[ident].update(done_at=now[ident]["done_at"])
+        self.assertEqual(now, was)
         had, has = rows(old, "pushes"), rows(new, "pushes")
         self.assertEqual({k: has.get(k) for k in had}, had)
         for ident in set(has) - set(had):
@@ -265,22 +264,11 @@ class Item(unittest.TestCase):
         waiting = {k: r for k, r in rows(old, "parcels").items() if r["state"] == "waiting" and r["wall"].startswith("B")}
         self.assertEqual({k: told[k] for k in waiting}, {k: shown(r["wall"], r["until"]) for k, r in waiting.items()})
 
-    def check_retry(self, old, new):
-        now = rows(new, "parcels")
-        full = [p["id"] for p in self.world().parcels if p["half"]]
-        then = dt.datetime.combine(dt.date.fromisoformat(self.today()) + dt.timedelta(days=1), dt.time(21), NL)
-        self.assertEqual({k: (now[k]["state"], now[k]["done_at"], now[k]["until"]) for k in full},
-                         {k: ("waiting", None, stamp(then)) for k in full})
-        told = last_push(new)
-        self.assertEqual({k: told[k] for k in full}, {k: shown(now[k]["wall"], stamp(then)) for k in full})
-
     def sent_stays(self, before, after):
         """What a customer or a shop has on paper stays as it was."""
         for name, table, sent in (("locker_returns", "returns", lambda row, conn: row["state"] == "sent"),
                                   ("locker_fees", "fees", lambda row, conn: row["state"] == "collected"),
                                   ("locker_books", "entries",
-                                   lambda row, conn: (row["shop"], monday(row["day"])) in sent_weeks(conn)),
-                                  ("locker_shares", "shares",
                                    lambda row, conn: (row["shop"], monday(row["day"])) in sent_weeks(conn))):
             had = {k: r for k, r in rows(before[name], table).items() if sent(r, before[name])}
             has = rows(after[name], table)
@@ -289,8 +277,9 @@ class Item(unittest.TestCase):
             had, has = rows(before[name], "repayments", key), rows(after[name], "repayments", key)
             self.assertEqual({k: has.get(k) for k in had}, had, "repayments")
 
-    def check_one_fee(self, old, new):
-        """An order that went back has paid one fee, and none when he was turned away before his time."""
+    def check_one_fee(self, old, new, taken):
+        """An order that went back has paid one fee, and none when we turned him away or took his parcel before his time.
+        taken: the orders the round took too soon, or all the others."""
         was, now = rows(old, "returns"), rows(new, "returns")
         self.assertEqual({k: {c: v for c, v in r.items() if c != "fee_cents"} for k, r in now.items()},
                          {k: {c: v for c, v in r.items() if c != "fee_cents"} for k, r in was.items()})
@@ -301,16 +290,28 @@ class Item(unittest.TestCase):
         for ident, row in rows(new, "repayments", "ret").items():
             self.assertEqual((now[ident]["state"], row["cents"] > 0), ("sent", True))
             paid[now[ident]["order_no"]] -= row["cents"]
-        early = {o["order"] for o in self.world().orders if "early" in o}
-        self.assertEqual(paid, {order: 0 if order in early else 350 for order in paid})
+        gone = {o["order"] for o in self.world().orders if "gone" in o}
+        early = gone | {o["order"] for o in self.world().orders if "early" in o}
+        self.assertEqual({k: v for k, v in paid.items() if (k in gone) == taken},
+                         {k: 0 if k in early else 350 for k in paid if (k in gone) == taken})
 
-    def check_storage(self, old, new):
-        """Each fee costs what the days in the box where the parcel lay cost, after what was paid back."""
-        was, now = rows(old, "fees"), rows(new, "fees")
-        right = {f["id"]: f["right"] for f in self.world().fees}
+    def due(self, new, had):
         back = {k: r["cents"] for k, r in rows(new, "repayments", "fee").items()}
-        due = {k: (r["cents"] if r["state"] != "dropped" else 0) - back.pop(k, 0) for k, r in now.items() if k in was}
-        self.assertEqual((due, back), (right, {}))
+        now = rows(new, "fees")
+        return {k: (r["cents"] if r["state"] != "dropped" else 0) - back.get(k, 0) for k, r in now.items() if k in had}
+
+    def check_storage(self, old, new, kind):
+        """Each fee costs what the days in the box where the parcel lay cost, after what was paid back."""
+        right = {f["id"]: f["right"] for f in self.world().fees if f.get("tag") == kind}
+        have = self.due(new, right)
+        self.assertEqual(have, right)
+
+    def other_fees_stay(self, old, new):
+        was, now = rows(old, "fees"), rows(new, "fees")
+        fine = {f["id"]: f["cents"] for f in self.world().fees if "tag" not in f}
+        have = self.due(new, fine)
+        self.assertEqual(have, fine)
+        self.assertEqual(set(rows(new, "repayments", "fee")) - set(was), set())
         for ident, row in now.items():
             if ident in was:
                 self.assertEqual((row["parcel"], row["day"], row["collected_on"]),
@@ -330,15 +331,3 @@ class Item(unittest.TestCase):
             if row["kind"] == "correction":
                 wrong = was[row["corrects"]]
                 self.assertEqual((row["shop"], row["ref"], row["day"]), (wrong["shop"], wrong["ref"], self.today()))
-
-    def check_shares(self, old, new):
-        """Each fee gave its shop half, the odd cent with it."""
-        came = {r["fee"]: r for r in old.execute("SELECT * FROM incoming")}
-        have = {}
-        was, now = rows(old, "shares"), rows(new, "shares")
-        for ident, row in now.items():
-            have[row["fee"]] = have.get(row["fee"], 0) + row["cents"]
-            if ident not in was:
-                self.assertEqual((row["shop"], row["day"], was[row["corrects"]]["fee"]),
-                                 (came[row["fee"]]["shop"], self.today(), row["fee"]))
-        self.assertEqual(have, {fee: (row["cents"] + 1) // 2 for fee, row in came.items()})

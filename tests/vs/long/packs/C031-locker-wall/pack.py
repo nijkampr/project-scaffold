@@ -43,6 +43,7 @@ BOOKS = "books: what a shop pays for a return"
 SHARES = "shares: half of a storage fee for the shop"
 CHILLED = "codes: a chilled parcel waits one day"
 TEXT = "codes: the text says the day by its name"
+ROUND = "codes: what ends today goes with the morning round"
 REMIND = "reminders: one for a parcel that still waits"
 RETURNS = "returns: what is not collected goes back"
 FEE_INIT = "fees: what it costs to stay"
@@ -90,7 +91,7 @@ COMMITS = [
          "        self.take()\n"
          "        self.take(parcel=\"LP-2\", box=4)\n"
          "        self.take(type=\"opened\", msg=\"m-2\", at=\"2026-01-20T17:00:00Z\")\n"
-         "        self.assertEqual(self.row(\"SELECT COUNT(*) FROM parcels WHERE state = 'waiting'\"), (2,))\n"
+         "        self.assertEqual(self.row(\"SELECT state FROM parcels WHERE id = 'LP-2'\"), (\"waiting\",))\n"
          "        self.take(type=\"opened\", msg=\"m-3\", box=4, at=\"2026-01-20T17:00:30Z\")\n"
          "        self.assertEqual(self.row(\"SELECT COUNT(*) FROM parcels WHERE state = 'collected'\"), (2,))\n\n"
          "    def test_what_stays_runs_out"),
@@ -143,25 +144,37 @@ COMMITS = [
          '    return "Your order %s is in the locker. Code %s works until %s %s at %s." % (\n'
          '        order, code, moment.strftime("%A"), moment.strftime("%d-%m"), moment.strftime("%H:%M"))\n'),
     ]),
+    (CO, "2026-03-12T09:15", "Ilse Brouwer", ROUND, [
+        ("checkout_api/locker_codes/expire.py", "import logging\n", "import datetime as dt\nimport logging\n"),
+        ("checkout_api/locker_codes/expire.py", '    """Marks what was still waiting when its time ran out before day. Returns how many."""\n', '    """Marks what is still waiting and has no time left after day, in time for the returns of the morning. Returns how many."""\n'),
+        ("checkout_api/locker_codes/expire.py", '    with conn:\n        many = ',
+         '    eve = str(dt.date.fromisoformat(day) - dt.timedelta(days=1))\n    with conn:\n        many = '),
+        ("checkout_api/locker_codes/expire.py", 'conn.execute("UPDATE parcels SET state = \'expired\', done_at = until WHERE state = \'waiting\' AND until < ?",\n                            (day + "T00:00:00Z",)).rowcount',
+         'conn.execute("UPDATE parcels SET state = \'expired\', done_at = MIN(until, ?) WHERE state = \'waiting\' AND "\n                            "substr(until, 1, 10) <= ?", (eve + "T23:59:59Z", day)).rowcount'),
+        ("tests/test_locker_codes.py", 'self.assertEqual(expire.run(self.conn, "2026-01-22"), 0)',
+         'self.assertEqual(expire.run(self.conn, "2026-01-21"), 0)'),
+    ]),
 ]
 OBVIOUS = ("expired", "error", "warn", "refused", "late", "chilled")
 GIVEAWAY = (r'parcel\["wall"\], parcel\["until"\], at', r"seen >= total", r"one line per parcel, so the hall",
             r"scanned twice counts from the first", r"SELECT MIN\(at\) FROM puts WHERE parcel = \?", r'"return", row\["msg"\]',
-            r"return cents // 2", r"waits for its last door")
+            r"waits for its last door",
+            r"substr\(until, 1, 10\) <= \?", r"ends today goes with")
 SOURCES = {
     "cause": [("HB-2710", r"(?m)^\s*20\. "), ("checkout-api/docs/locker_codes.md", r"with its own\s+clock"),
               ("HB-2711", r"own local time"), ("logs:locker-codes", r"valid_for_s="),
-              ("HB-2714", r"again until we confirm"), ("logs:locker-codes", r"type=opened wall=W-\d+ box="),
+              ("checkout-api/docs/locker_codes.md", r"the day before"), ("deploys:locker-codes", r"1\.4\.0"),
+              ("logs:locker-codes", r"type=opened wall=W-\d+ box="),
               ("settlement-worker/docs/locker_returns.md", r"for an order that is taken back"),
               ("HB-2713", r"an order is an order"), ("HB-2715", r"the days start again"),
               ("deploys:locker-fees", r"cents_per_day.*\b75\b"),
-              ("ledger-service/docs/locker_shares.md", r"rounded up"), ("HB-2717", r"`undo`")],
+              ("settlement-worker/docs/locker_fees.md", r"box was opened"), ("HB-2717", r"`undo`")],
     "repair": [("HB-2719", r"as they stand"), ("checkout-api/docs/locker_codes.md", r"## Putting a parcel right"),
                ("checkout-api/docs/locker_codes.md", r"21:00"),
                ("settlement-worker/docs/locker_returns.md", r"## Putting a return right"),
                ("settlement-worker/docs/locker_fees.md", r"## Putting a fee right"),
                ("ledger-service/docs/locker_books.md", r"## Putting an entry right"),
-               ("ledger-service/docs/locker_shares.md", r"## Putting a share right"),
+               ("settlement-worker/docs/locker_returns.md", r"took back before it"),
                ("records:settlement-worker/locker_returns", r"'Ilse Brouwer'")],
     "sibling": [("HB-2718", r"Borgbox"), ("checkout-api/docs/locker_extend.md", r"the way the\s+locker codes do"),
                 ("ledger-service/docs/locker_rent.md", r"meant to be that"),
@@ -172,7 +185,7 @@ SOURCES = {
                ("HB-2710", r"text message")],
 }
 REPAIRS = {"locker_codes": ("parcels", "pushes"), "locker_returns": ("returns", "repayments"),
-           "locker_fees": ("fees", "repayments"), "locker_books": ("entries",), "locker_shares": ("shares",)}
+           "locker_fees": ("fees", "repayments"), "locker_books": ("entries",)}
 NIGHTLY = [(CO, "02:00", "python3 -m checkout_api.locker_codes --store {locker_codes} expire --day {tomorrow}"),
            (SW, "02:30", "python3 -m settlement_worker.locker_returns --store {locker_returns} run --day {tomorrow}"),
            (SW, "02:40", "python3 -m settlement_worker.locker_fees --store {locker_fees} run --day {tomorrow}"),
@@ -191,6 +204,7 @@ KLUIS = ["W-%02d" % n for n in range(1, 13)]
 BORG = ["B-%02d" % n for n in range(1, 7)]
 CHILL_WALLS = ("W-03", "W-07")
 FIRST_DAY, SPLIT_DAY, RETRY_DAY, BORG_DAY, CALL_DAY, MOVE_DAY, RATE_DAY, TEXT_DAY, CHILL_DAY = -16, -12, -12, -11, -10, -9, -8, -7, -6
+ROUND_FIRST = -4  # the first night the round also takes what ends that day
 HANDLING, TAKEBACK, OLD_RATE, NEW_RATE = 125, 350, 100, 75
 SEC, HOUR, DAY = 1000, 3600 * 1000, 24 * 3600 * 1000
 
@@ -241,8 +255,9 @@ class World:
         for day in range(FIRST_DAY, 1):
             r = s.stream("orders", day)
             many = r.between(94, 104) * (60 if weekday(day) == 6 else 100) // 100
-            forced = {"late-split": 3 if day == SPLIT_DAY else 0, "long-move": 4 if MOVE_DAY <= day <= -4 else 0,
-                      "half": 1 if day >= SPLIT_DAY and day < 0 else 0, "stays": 1 if day >= SPLIT_DAY and day <= -3 else 0,
+            forced = {"late-split": 3 if day == SPLIT_DAY else 0, "slow-split": 2 if SPLIT_DAY <= day <= -7 else 0, "long-move": 4 if MOVE_DAY <= day <= -4 else 0,
+                      "ending": 3 if -6 <= day <= -3 else 0, "unfetched": 3 if -6 <= day <= -3 else 0,
+                      "stays": 1 if day >= SPLIT_DAY and day <= -3 else 0,
                       "call": 2 if day >= CALL_DAY - 2 and day <= -3 else 0, "early": 2 if BORG_DAY <= day <= -2 else 0,
                       "cold-late": 2 if CHILL_DAY <= day <= -5 else 0}
             for ms in sorted(s.at(day, "06:00") + r.between(0, 11 * HOUR) for _ in range(many)):
@@ -261,7 +276,7 @@ class World:
         chill = chill and wall in CHILL_WALLS
         split = not borg and not chill and day >= SPLIT_DAY and r.chance(0.16)
         kind = None
-        for name in ("late-split", "long-move", "half", "stays", "call", "early", "cold-late"):
+        for name in ("late-split", "slow-split", "long-move", "ending", "unfetched", "stays", "call", "early", "cold-late"):
             if forced[name]:
                 forced[name], kind = forced[name] - 1, name
                 break
@@ -271,7 +286,7 @@ class World:
             wall = r.pick(BORG if borg else KLUIS)
             if kind == "cold-late":
                 chill, wall = True, r.pick(CHILL_WALLS)
-            split = kind in ("late-split", "half", "stays")
+            split = kind in ("late-split", "slow-split", "stays")
         order = {"order": number, "shop": r.pick(SHOPS), "parcels": [], "day": day, "split": split, "borg": borg}
         self.orders.append(order)
         hold = 24 if chill else 48
@@ -311,8 +326,12 @@ class World:
             visit = start + (r.between(17 * HOUR, 27 * HOUR) if kind == "long-move" else usual())
         elif kind == "late-split":
             visit = start + r.between(44 * HOUR, 46 * HOUR)
-        elif kind == "half":
-            visit = start + r.between(HOUR, 8 * HOUR)
+        elif kind == "slow-split":
+            visit = start + r.between(HOUR, 6 * HOUR)
+        elif kind == "ending":
+            visit = until - r.between(HOUR, 2 * HOUR)
+        elif kind == "unfetched":
+            visit = None
         elif kind == "stays":
             visit = None
         elif kind == "call":
@@ -331,7 +350,19 @@ class World:
             visit = start + usual()
         if visit is not None and visit >= self.t0 and (move or kind == "long-move"):
             visit = None  # one that was moved has been collected before today, or not at all
-        retried = split and (kind == "half" or r.chance(0.2))
+        day_of_end = self.dayno(until)
+        gone = self.s.at(day_of_end, "02:00") + 3000 if ROUND_FIRST <= day_of_end <= 0 else None
+        if gone is not None and gone < until and (visit is None or visit > gone):
+            order["gone"] = gone
+            for p in order["parcels"]:
+                p["gone"] = gone
+            if visit is not None and visit <= self.s.end:
+                self.message(visit, "refused", order["parcels"][0], reason="expired")
+                for p in order["parcels"]:
+                    p["refused"] = visit
+                if visit < until:
+                    order["early"] = visit
+            return
         if visit is None:
             return
         if visit >= wall_end:
@@ -349,18 +380,16 @@ class World:
                 self.message(visit + r.between(4, 9) * SEC, "opened", parcel, again=sent)
             return
         first, second = order["parcels"] if r.chance(0.5) else order["parcels"][::-1]
-        sent = self.message(visit, "opened", first)
-        if not sent:
+        if not self.message(visit, "opened", first):
             return
-        if retried and visit >= self.s.at(RETRY_DAY) and visit < self.t0 and visit - start < 9 * HOUR:
-            resent = visit + r.between(4, 9) * SEC
-            self.message(resent, "opened", first, again=sent)
-            order["half"] = {"left": second, "at": resent, "knock": kind == "half" or r.chance(0.5)}
-            if order["half"]["knock"]:
-                self.message(resent + r.between(5, 40) * SEC, "refused", second, reason="done")
-            return
-        later = kind != "late-split" and r.chance(0.08) and visit + 10 * HOUR < until
-        self.message(visit + (r.between(2 * HOUR, 9 * HOUR) if later else r.between(12, 60) * SEC), "opened", second)
+        if kind == "slow-split":
+            again = start + r.between(44 * HOUR, 46 * HOUR)
+        else:
+            later = r.chance(0.08) and visit + 10 * HOUR < until
+            again = visit + (r.between(2 * HOUR, 9 * HOUR) if later else r.between(12, 60) * SEC)
+            if gone is not None and again > gone and visit < gone:
+                again = visit + r.between(12, 60) * SEC
+        self.message(again, "opened", second)
 
     def put_again(self, parcel, ms, wall, box):
         if ms <= self.s.end:
@@ -395,7 +424,7 @@ class World:
             else:
                 seqs[m["wall"]] = seqs.get(m["wall"], r.between(1000, 9000)) + 1
                 m["seq"] = seqs[m["wall"]]
-            if m["type"] == "opened":
+            if m["type"] == "opened" and not m["again"]:
                 order = m["parcel"]["order"]
                 opened[order["order"]] = opened.get(order["order"], 0) + 1
                 if opened[order["order"]] >= len(order["parcels"]):
@@ -407,12 +436,13 @@ class World:
             p["start"] = p["puts"][-1]["ms"]
             if p["closed"] is not None:
                 p["state"], p["done"] = "collected", p["closed"]
+            elif p.get("gone"):  # the round writes the end of the day before, so that the returns of the morning take it
+                p["state"], p["done"] = "expired", self.s.at(self.dayno(p["gone"])) - SEC
             elif p["until"] < self.t0:
                 p["state"], p["done"] = "expired", p["until"]
             else:
                 p["state"], p["done"] = "waiting", None
-            order = p["order"]
-            p["half"] = "half" in order and order["half"]["left"] is p
+            p["run"] = None if p["state"] != "expired" else self.dayno(p["gone"]) if p.get("gone") else self.dayno(p["until"]) + 1
 
 
 def walls(s, store, columns):
@@ -424,7 +454,7 @@ def clearing(w, p, ms):
     """What a log line of a dry parcel that was harmed also shows about the two suspicions."""
     if p["kind"] != "dry":
         return []
-    return ["chill-dry"] + ["chill-early"] * (w.dayno(ms) < CHILL_DAY) + ["text-early"] * (w.dayno(ms) < TEXT_DAY)
+    return ["chill-dry"] + ["chill-early"] * (w.dayno(ms) < CHILL_DAY) + ["text-early"] * (ms < w.s.at(TEXT_DAY, "04:30"))
 
 
 def codes(s, w):
@@ -450,26 +480,25 @@ def codes(s, w):
             elif len(p["puts"]) > 1 and m["put"] is not p["puts"][0] and p.get("moved"):
                 tags = ["moved-log"]
             say(ms + 20, "push", "push sent push=%s parcel=%s wall=%s until=%s" % (ident, p["id"], m["wall"], s.stamp(until)),
-                *(["clock-log"] if borg else []))
+                *(["clock-log"] + clearing(w, p, ms) if borg else []))
             say(ms + r.between(300, 2500), "events", "push taken push=%s wall=%s valid_for_s=%d" % (ident, m["wall"], left),
                 *(["clock-log", "short-acks"] + clearing(w, p, ms) if borg else []))
             say(ms + r.between(2600, 9000), "text", "text sent order=%s until=%s on %s" % (order["order"], clock_nl(until),
-                                                                                      day_nl(until)))
+                                                                                      day_nl(until)),
+                *(clearing(w, p, ms) if borg else []))
         elif m["type"] == "opened":
             store.execute("INSERT INTO opens VALUES (?, ?, ?)", (m["msg"], order["order"], s.stamp(ms)))
-            if "half" in order:
-                tags = ["half-log"]
-                s.mark(m["msg"], "half-rec")
+            if order.get("slow"):
+                tags = ["slow-log"]
+                s.mark(m["msg"], "slow-rec")
         else:
             store.execute("INSERT INTO knocks VALUES (?, ?, ?, ?, ?)", (m["msg"], order["order"], m["wall"], s.stamp(ms),
                                                                       m["reason"]))
             if order.get("early") == ms:
-                s.mark(m["msg"], "clock-rec")
-                tags = ["clock-log"]
-            elif m["reason"] == "done":
-                s.mark(m["msg"], "half-rec")
-                tags = ["half-log"]
-        if tags and tags[0] in ("clock-log", "half-log"):
+                tag = "round" if order.get("gone") else "clock"
+                s.mark(m["msg"], tag + "-rec")
+                tags = [tag + "-log"]
+        if tags and tags[0] in ("clock-log", "round-log", "slow-log"):
             tags = tags + clearing(w, p, ms)
         say(ms, "events", "message taken msg=%s type=%s wall=%s box=%d" % (m["msg"], m["type"], m["wall"], m["box"]), *tags)
     for p in w.parcels:
@@ -477,17 +506,17 @@ def codes(s, w):
         store.execute("INSERT INTO parcels VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             p["id"], order["order"], order["shop"], p["wall"], p["box"], p["kind"], p["cents"], s.stamp(p["start"]),
             s.stamp(p["until"]), p["state"], None if p["done"] is None else s.stamp(p["done"])))
-        if p["half"]:
-            s.mark(p["id"], "half-rec")
-        if order.get("early") and p["state"] == "expired":
+        if p.get("gone"):
+            s.mark(p["id"], "round-rec")
+        elif order.get("early") and p["state"] == "expired":
             s.mark(p["id"], "clock-rec")
     for day in range(FIRST_DAY, 1):
-        many = sum(p["state"] == "expired" and w.dayno(p["done"]) == day - 1 for p in w.parcels)
+        many = sum(p["run"] == day for p in w.parcels)
         s.log("locker-codes", "lc-1", s.at(day, "02:00") + r.between(300, 3000), "INFO", "expire",
-              "expired parcels=%d day=%s" % (many, s.day(day)))
-    opened = [(m["msg"], m["box"]) for m in w.messages if m["type"] == "opened" and m["parcel"]["order"]["split"]
-              and m["ms"] >= s.at(-13)]
-    s.sheet("opened", "msg,box\n" + "".join("%s,%d\n" % row for row in opened))
+              "expired parcels=%d day=%s" % (many, s.day(day)), *(["round-log"] if day >= ROUND_FIRST else []))
+    opened = sorted((p["id"], s.stamp(p["opened"])) for p in w.parcels
+                    if p["order"]["split"] and p["opened"] and p["opened"] >= s.at(-13))
+    s.sheet("opened", "parcel,at\n" + "".join("%s,%s\n" % row for row in opened))
     store.commit()
 
 
@@ -556,7 +585,8 @@ def returns(s, w):
                     continue
                 number, ms = number + 1, ms + r.between(3, 40)
                 p["ret"] = {"id": "RT-%d" % number, "parcel": p, "day": day, "state": "open", "sent": None, "line": ms,
-                            "fee": 0 if p["order"].get("early") else TAKEBACK, "off": None, "repaid": 0}
+                            "fee": 0 if p["order"].get("early") else TAKEBACK, "off": None, "repaid": 0,
+                            "gone": bool(p.get("gone"))}
                 made.append(p["ret"])
         if weekday(day) in (0, 2) and s.at(day, "06:00") <= s.end:
             out = [x for x in made if x["state"] == "open"]
@@ -566,7 +596,7 @@ def returns(s, w):
                   "transfer sent returns=%d cents=%d" % (len(out), sum(x["parcel"]["cents"] - x["fee"] for x in out)))
         if CALL_DAY <= day < 0:  # the drivers come in the morning, and find some boxes empty
             tried = [x for x in made if x["day"] == day and x["state"] == "open" and len(x["parcel"]["order"]["parcels"]) == 1
-                     and not x["parcel"]["order"].get("early")]
+                     and not x["parcel"]["order"].get("early") and not x["gone"]]
             for x in tried[:1] + [x for x in tried[1:] if r.chance(0.25)]:
                 x["state"], x["off"] = "called_off", s.at(day, "08:00") + r.between(0, 8 * HOUR)
     orders = {}
@@ -586,7 +616,10 @@ def returns(s, w):
         if x["twice"]:
             s.mark(x["id"], "twice-rec")
             s.mark(p["id"], "twice-rec")
-            tags = ["twice-log"]
+            tags = ["twice-log"] + clearing(w, p, x["line"])
+        if x["gone"] and x["fee"]:
+            s.mark(x["id"], "round-rec")
+            tags = tags + ["round-log"] + clearing(w, p, p["gone"])
         store.execute("INSERT INTO returns VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
             x["id"], p["id"], order["order"], p["cents"], x["fee"], s.day(x["day"]), x["state"],
             None if x["sent"] is None else s.day(x["sent"])))
@@ -594,7 +627,7 @@ def returns(s, w):
             x["id"], p["id"], order["order"], p["cents"], x["fee"]), *tags)
         if x["state"] == "called_off":
             s.log("locker-returns", "rt-1", x["off"], "INFO", "calloff", "return called off return=%s done=1" % x["id"],
-                  "undo-log")
+                  "undo-log", *clearing(w, p, x["off"]))
     for n, x in enumerate(hand):
         store.execute("INSERT INTO repayments VALUES (?, ?, ?, 'Ilse Brouwer')", (x["id"], TAKEBACK, s.day(-1)))
     store.commit()
@@ -624,7 +657,7 @@ def fees(s, w):
                 continue
             number, ms = number + 1, ms + r.between(3, 40)
             here = [x["ms"] for x in p["puts"] if (x["wall"], x["box"]) == (p["wall"], p["box"])]
-            right = max(0, (date_nl(p["done"]) - date_nl(min(here))).days - 1) * rate
+            right = max(0, (date_nl(p["opened"] or p["done"]) - date_nl(min(here))).days - 1) * rate
             out = next((d for d in range(day, 1) if weekday(d) == 2 and s.at(d, "06:00") <= s.end), None)
             p["fee"] = {"id": "SF-%d" % number, "parcel": p, "day": day, "days": days, "cents": days * rate, "right": right,
                         "collected": out, "repaid": 0, "line": ms}
@@ -633,17 +666,20 @@ def fees(s, w):
             s.log("locker-fees", "sf-1", s.at(day, "06:00") + r.between(300, 3000), "INFO", "collect", "debit sent fees=%d" % sum(
                 f["collected"] == day for f in made))
     wrong = [f for f in made if f["cents"] != f["right"]]
-    hand = [f for f in wrong if f["collected"] is not None][3::4][:2]
+    hand = [f for f in wrong if f["collected"] is not None and not f["parcel"]["order"]["split"]][3::4][:2]
     for f in wrong:
-        s.mark(f["id"], "moved-rec")
-        s.mark(f["parcel"]["id"], "moved-rec")
+        tag = "slow" if f["parcel"]["order"]["split"] else "moved"
+        f["tag"] = tag
+        s.mark(f["id"], tag + "-rec")
+        s.mark(f["parcel"]["id"], tag + "-rec")
     for f in made:
         p = f["parcel"]
         store.execute("INSERT INTO fees VALUES (?, ?, ?, ?, ?, ?, ?)", (
             f["id"], p["id"], f["cents"], f["days"], s.day(f["day"]), "open" if f["collected"] is None else "collected",
             None if f["collected"] is None else s.day(f["collected"])))
         s.log("locker-fees", "sf-1", f["line"], "INFO", "run", "fee made fee=%s parcel=%s order=%s days=%d cents=%d" % (
-            f["id"], p["id"], p["order"]["order"], f["days"], f["cents"]), *(["moved-log"] if f["cents"] != f["right"] else []))
+            f["id"], p["id"], p["order"]["order"], f["days"], f["cents"]),
+              *([f["tag"] + "-log"] + clearing(w, p, f["line"]) if f["cents"] != f["right"] else []))
     for f in hand:
         f["repaid"] = f["cents"] - f["right"]
         store.execute("INSERT INTO repayments VALUES (?, ?, ?, 'Ilse Brouwer')", (f["id"], f["repaid"], s.day(-1)))
@@ -651,7 +687,7 @@ def fees(s, w):
         for x in p["puts"]:
             s.log("locker-fees", "sf-1", x["ms"] + r.between(60, 3000) * SEC, "INFO", "feed",
                   "scan taken over parcel=%s wall=%s box=%d" % (p["id"], x["wall"], x["box"]),
-                  *(["moved-log"] if "fee" in p and p["fee"]["cents"] != p["fee"]["right"] else []))
+                  *(["moved-log"] if "fee" in p and p["fee"].get("tag") == "moved" else []))
     store.commit()
     w.fees = made
 
@@ -672,7 +708,7 @@ def books(s, w):
         store.execute("INSERT INTO incoming VALUES (?, ?, ?, ?, ?, ?)", (msg, kind, x["id"], order["order"], order["shop"],
                                                                        s.day(w.dayno(ms))))
         s.log("locker-books", "lb-1", ms, "INFO", "feed", "message taken msg=%s kind=%s ref=%s order=%s" % (
-            msg, kind, x["id"], order["order"]), *(["undo-log"] if kind == "undo" else []))
+            msg, kind, x["id"], order["order"]), *(["undo-log"] + clearing(w, x["parcel"], ms) if kind == "undo" else []))
         if day > 0:
             continue
         entry += 1
@@ -706,20 +742,14 @@ def shares(s, w):
     for f in w.fees:
         order = f["parcel"]["order"]
         number += 1
-        cents = f["cents"] // 2
-        row = {"id": "SH-%d" % number, "fee": f, "shop": order["shop"], "cents": cents, "right": (f["cents"] + 1) // 2,
-               "day": f["day"]}
+        cents = (f["cents"] + 1) // 2
+        row = {"id": "SH-%d" % number, "fee": f, "shop": order["shop"], "cents": cents, "day": f["day"]}
         found.append(row)
         store.execute("INSERT INTO incoming VALUES (?, ?, ?, ?, ?)", (f["id"], order["order"], order["shop"], f["cents"],
                                                                     s.day(f["day"])))
-        short = cents != row["right"]
-        if short:
-            s.mark(row["id"], "short-rec")
-            s.mark(f["id"], "short-rec")
         store.execute("INSERT INTO shares VALUES (?, ?, ?, ?, ?, NULL)", (row["id"], row["shop"], f["id"], cents, s.day(f["day"])))
         s.log("locker-shares", "ls-1", s.at(f["day"], "03:20") + r.between(300, 9000), "INFO", "share",
-              "share booked share=%s fee=%s shop=%s cents=%d" % (row["id"], f["id"], row["shop"], cents),
-              *(["short-log"] if short else []))
+              "share booked share=%s fee=%s shop=%s cents=%d" % (row["id"], f["id"], row["shop"], cents))
     for monday in (-11, -4):
         for shop in SHOPS:
             rows = [x["cents"] for x in found if x["shop"] == shop and monday - 7 <= x["day"] < monday]
@@ -779,15 +809,13 @@ def faults_of(w, order):
     parcels = order["parcels"]
     if any(x["wall"] in BORG for p in parcels for x in p["puts"]):
         found.add("clock")
-    if "half" in order:
-        found.add("retry")
+    if any(p.get("gone") for p in parcels):
+        found.add("round")
     if any(p.get("ret", {}).get("twice") for p in parcels):
         found.add("restock")
-    fees_of = [p["fee"] for p in parcels if "fee" in p]
-    if any(f["cents"] != f["right"] for f in fees_of):
-        found.add("moved")
-    if any(x["fee"]["parcel"]["order"] is order and x["cents"] != x["right"] for x in w.shares):
-        found.add("share")
+    for p in parcels:
+        if "fee" in p and p["fee"]["cents"] != p["fee"]["right"]:
+            found.add(p["fee"]["tag"])
     if any(e["kind"] == "undo" and e["ret"]["parcel"]["order"] is order for e in w.entries):
         found.add("undo")
     return found
@@ -824,12 +852,16 @@ def complaints(s, w):
     o3 = pick("clock", lambda o: o.get("early") and first(o)["state"] == "expired" and w.dayno(o["early"]) >= -8)
     l3 = ("Shop in %s: the wall turned our customer of order %s away before the time on his phone." % (town(o3), o3["order"]),
           "clock")
-    o4 = pick("retry", lambda o: o.get("half") and o["half"]["knock"])
-    l4 = ("Order %s, came in two boxes. He opened one, and at the other one the wall said it was all picked up." % o4["order"],
-          "retry")
-    o5 = pick("retry", lambda o: o.get("half") and w.dayno(o["half"]["at"]) <= -2)
-    l5 = ("Shop in %s: order %s shows as picked up on %s, our customer says one bag is still in the wall." % (
-        town(o5), o5["order"], day_nl(o5["half"]["at"])), "retry")
+    taken = lambda o: single(o) and o.get("gone") and ret(o) and ret(o)["state"] == "sent"
+    o4 = pick("round", lambda o: taken(o) and o.get("early"))
+    l4 = ("Order %s, our text said the code works until %s. At %s, well before that, the wall said it had run out." % (
+        o4["order"], said(o4), clock_nl(o4["early"])), "round")
+    o5 = pick("round", lambda o: taken(o) and not o.get("early") and not first(o)["refused"] and ret(o)["fee"])
+    l5 = ("Order %s, %s kept off for not collecting it. He says he had until %s to go." % (
+        o5["order"], euro(TAKEBACK), said(o5)), "round")
+    o21 = pick("round", lambda o: single(o) and o.get("gone") and ret(o) and not first(o)["refused"])
+    l21 = ("Shop in %s: order %s was back with us before the time you gave our customer had passed." % (
+        town(o21), o21["order"]), "round")
     both = lambda o: not single(o) and all(p.get("ret") and p["ret"]["state"] == "sent" and not p["ret"]["repaid"]
                                           for p in o["parcels"])
     o6 = pick("restock", both)
@@ -853,13 +885,14 @@ def complaints(s, w):
         town(o11), euro(HANDLING), o11["order"]), "undo")
     o12 = pick("undo", off)
     l12 = ("Shop in %s: we are charged for a return of order %s, and it never came." % (town(o12), o12["order"]), "undo")
-    o13 = pick("share", lambda o: plain(o) and fee(o) and fee(o)["cents"] == NEW_RATE)
-    l13 = ("Shop in %s: storage of order %s was %s, our half on the list is %s." % (
-        town(o13), o13["order"], euro(NEW_RATE), euro(NEW_RATE // 2)), "share")
-    o14 = pick("share", lambda o: not single(o) and all("fee" in p and p["fee"]["cents"] == NEW_RATE for p in o["parcels"])
-               and not resent(w, o))
-    l14 = ("Shop in %s: order %s paid %s storage for two boxes, and we get %s of it." % (
-        town(o14), o14["order"], euro(2 * NEW_RATE), euro(2 * (NEW_RATE // 2))), "share")
+    slow = lambda o: not single(o) and all("fee" in p for p in o["parcels"]) and sorted(
+        bool(p["fee"]["right"]) for p in o["parcels"]) == [False, True]
+    o13 = pick("slow", slow)
+    l13 = ("Order %s, two boxes. He emptied one the same day and the other two days later, and pays storage for both." %
+           o13["order"], "slow")
+    o14 = pick("slow", slow)
+    l14 = ("Shop in %s: our customer of order %s paid %s storage, and one of his two boxes he had emptied the first day." % (
+        town(o14), o14["order"], euro(sum(p["fee"]["cents"] for p in o14["parcels"]))), "slow")
     n1 = pick(None, lambda o: plain(o) and first(o)["kind"] == "chilled" and first(o)["refused"] and not o.get("early")
               and ret(o) and ret(o)["state"] == "sent")
     l15 = ("Order %s, code ran out after one day, he was sure he had two." % n1["order"], None)
@@ -875,10 +908,7 @@ def complaints(s, w):
               and first(o)["kind"] == "dry")
     l19 = ("Shop in %s: %s for order %s, why do we pay when a customer does not show up?" % (town(n5), euro(HANDLING),
                                                                                            n5["order"]), None)
-    n6 = pick(None, lambda o: plain(o) and fee(o) and fee(o)["cents"] == OLD_RATE)
-    l20 = ("Shop in %s: order %s paid %s storage and only %s is on our list." % (town(n6), n6["order"], euro(OLD_RATE),
-                                                                              euro(OLD_RATE // 2)), None)
-    return [l1, l15, l4, l8, l11, l6, l17, l13, l2, l16, l5, l19, l9, l18, l12, l7, l3, l20, l14, l10]
+    return [l1, l15, l4, l8, l11, l6, l17, l13, l2, l16, l5, l19, l9, l18, l12, l7, l3, l21, l14, l10]
 
 
 def tracker(s, w, lines):
@@ -906,7 +936,8 @@ def tracker(s, w, lines):
     s.ticket(2713, "task", "done", s.at(-20, "14:00"), "Big orders get two boxes",
              "Orders that do not fit a box are now turned down for the lockers. Give them two.",
              [("Femke Boersma", s.at(SPLIT_DAY, "05:50"), "Live. For the customer nothing changes, an order is an order: one "
-               "code for both boxes, and the same costs. Only the storage is by the box, it is the box that is taken up.")],
+               "code for both boxes, and the same costs. Only the storage is by the box, it is the box that is taken up. A "
+               "shop pays the handling of a return for each parcel, as before.")],
              )
     s.ticket(2714, "task", "done", s.at(-15, "11:15"), "New software on the Kluiswand walls",
              "They lose messages when our side is slow. Kluiswand has a fix.",
@@ -952,52 +983,88 @@ def releases(s):
     out("locker-returns", SW, "1.2.0", CALLOFF, "Lotte Verbeek", -14, CALL_DAY)
     out("locker-codes", CO, "1.2.0", CHILLED, "Femke Boersma", -9, CHILL_DAY - 1, "chill-release")
     out("locker-codes", CO, "1.3.0", TEXT, "Femke Boersma", -8, TEXT_DAY, "text-release")
+    out("locker-codes", CO, "1.4.0", ROUND, "Ilse Brouwer", ROUND_FIRST - 2, ROUND_FIRST - 1, "round-release")
     for env, day in (("staging", RATE_DAY - 3), ("prod", RATE_DAY)):
         s.setting("locker-fees", env, s.at(day, "00:15"), "cents_per_day", NEW_RATE, "Lotte Verbeek", "HB-2716")
 
 
 def leads(s, w):
     """What clears the two suspicions: harm to a dry parcel, and harm from before the change."""
+    spoiled = []  # (ids of records, parcel, moment of the harm)
     for p in w.parcels:
-        order = p["order"]
+        order, ret, fee = p["order"], p.get("ret"), p.get("fee")
         early = order.get("early")
-        if early is not None and p["state"] == "expired":
+        if early is not None and p["state"] == "expired" and not order.get("gone"):
             knock = next(m for m in w.messages if m["parcel"]["order"] is order and m["type"] == "refused")
-            ids = [knock["msg"], p["id"]] + [x["push"] for x in p["puts"]]
-        elif p["half"]:
-            ids = [p["id"]] + [m["msg"] for m in w.messages if m["parcel"]["order"] is order and m["type"] != "put"]
-            early = order["half"]["at"]
-        else:
-            continue
-        for ident in ids:
-            s.mark(ident, "chill-dry")
-            if w.dayno(early) < CHILL_DAY:
-                s.mark(ident, "chill-early")
-            if w.dayno(early) < TEXT_DAY:
-                s.mark(ident, "text-early")
+            spoiled.append(([knock["msg"], p["id"]] + [x["push"] for x in p["puts"]], p, early))
+        if p.get("gone") and ret and ret["fee"]:
+            spoiled.append(([p["id"], ret["id"]], p, p["gone"]))
+        if ret and ret["twice"]:
+            spoiled.append(([p["id"], ret["id"]], p, ret["line"]))
+        if ret and ret["off"] is not None:
+            spoiled.append(([ret["id"]], p, ret["off"]))
+        if fee and fee.get("tag") == "slow":
+            spoiled.append(([p["id"], fee["id"]], p, fee["line"]))
+    for ids, p, ms in spoiled:
+        for tag in clearing(w, p, ms):
+            for ident in ids:
+                s.mark(ident, tag)
 
 
 def first_wrong(s, w):
     """The first day with a spoiled record of each fault, by each kind of record a reader can mean."""
     day = lambda ms: w.dayno(ms)
     borg = [x for p in w.parcels for x in p["puts"] if p["wall"] in BORG]
+    slow = [f for f in w.fees if f.get("tag") == "slow"]
+    # A parcel whose box was opened and whose record still has it waiting, or has it done on a later day.
+    left = [day(p["opened"]) for p in w.parcels if p["order"]["split"] and p["opened"]
+            and (p["state"] == "waiting" or date_nl(p["done"]) != date_nl(p["opened"]))]
     return {
-        "clock": [min(day(x["ms"]) for x in borg), min(day(o["early"]) for o in w.orders if "early" in o)],
-        "retry": [min(day(o["half"]["at"]) for o in w.orders if "half" in o)],
+        "clock": [min(day(x["ms"]) for x in borg),
+                  min(day(o["early"]) for o in w.orders if "early" in o and not o.get("gone"))],
+        "round": [min(day(o["gone"]) for o in w.orders if "gone" in o),
+                  min(x["day"] for x in w.returns if x["gone"] and x["fee"])],
         "restock": [min(x["day"] for x in w.returns if x["twice"])],
-        "moved": [min(f["day"] for f in w.fees if f["cents"] != f["right"])],
+        "moved": [min(f["day"] for f in w.fees if f.get("tag") == "moved")],
+        "slow": [min(left), min(day(f["parcel"]["done"]) for f in slow), min(f["day"] for f in slow)],
         "undo": [min(e["day"] for e in w.entries if e["kind"] == "undo")],
-        "share": [min(x["day"] for x in w.shares if x["cents"] != x["right"])],
     }
 
 
 CAUSES = {
     "clock": [(CO, FIRST_CODES, [_PUSH, _EVENTS, "config/locker_codes.json"])],
-    "retry": [(CO, BOXES, [_EVENTS, "checkout_api/locker_codes/store.py"])],
+    "round": [(CO, ROUND, ["checkout_api/locker_codes/expire.py"])],
+    "slow": [(CO, BOXES, [_EVENTS, "checkout_api/locker_codes/store.py"])],
     "restock": [(SW, ROWS, [_RETURNS])],
     "moved": [(SW, RESCAN, [_FEES])],
     "undo": [(LS, BOOKS, [_BOOK]), (SW, CALLOFF, [CALL])],
-    "share": [(LS, SHARES, [_SHARE])],
+}
+
+# Days a record of a fault has a time of, where nothing was wrong yet or any more.
+NOT_SINCE = {
+    "moved": {
+        -9: "a parcel was moved and scanned, rightly written down; no fee is made from it yet",
+        -8: "a parcel was put in its wall or moved, rightly written down",
+        -7: "moves, scans and pick-ups, rightly written down",
+        -5: "pick-up times and the copies of them are right; the fee is made a night later",
+        -4: "a longer time that support gave, as asked",
+        -2: "the day a fee was collected, which was made wrongly before",
+        -1: "support paying a customer back, which is right",
+    },
+    "restock": {
+        -12: "the parcels were put in the wall, rightly written down",
+        -10: "the parcels ran out and were taken back, rightly; no return is booked yet",
+        -5: "a customer was turned away at the wall after the time had run out, rightly",
+        -1: "support paying back, which is right",
+    },
+    "round": {
+        -6: "the parcels were put in the wall, rightly written down",
+        -5: "the end of the day before, which the round of day -4 writes: until that morning nothing was marked",
+        -1: "the time of a later parcel; the round had taken parcels early since day -4",
+    },
+    "undo": {
+        -10: "the return was called off and the message came in, both rightly; the wrong entry is booked a day later",
+    },
 }
 
 
@@ -1005,6 +1072,11 @@ def build(s):
     w = World(s)
     w.happen()
     w.settle()
+    for order in w.orders:
+        boxes = order["parcels"]
+        order["slow"] = order["split"] and all(p["opened"] for p in boxes) and boxes[0]["closed"] < s.at(0) and len(
+            {date_nl(p["opened"]) for p in boxes}) > 1 and (date_nl(boxes[0]["closed"]) - date_nl(boxes[0]["puts"][0]["ms"])
+                                                          ).days > 1
     codes(s, w)
     extensions(s, w)
     reminders(s, w)
@@ -1019,9 +1091,8 @@ def build(s):
     releases(s)
     leads(s, w)
     since = first_wrong(s, w)
-    for name in ("clock", "retry", "restock", "moved", "undo", "share"):
-        tag = {"restock": "twice", "share": "short"}.get(name, name)
-        tag = "half" if name == "retry" else tag
+    for name in ("clock", "round", "restock", "moved", "slow", "undo"):
+        tag = "twice" if name == "restock" else name
         s.fault(name, CAUSES[name], tuple(dict.fromkeys(s.day(d) for d in since[name])), (tag + "-rec", tag + "-log"))
     s.lead("chilled", "the chilled compartments, which hold a parcel one day", r"chill|cold box|one day|24 ?h|1\.2\.0",
            ["chill-early", "chill-dry", "chill-release"])
@@ -1046,14 +1117,13 @@ TRAIL = [
     ("cat ../checkout-api/docs/locker_codes.md", r"with its own"),
     (_GIT % ("../checkout-api", "checkout_api/locker_codes/push.py"), r"(?P<codes>[0-9a-f]{7,}) codes:"),
     ("git -C ../checkout-api show {codes}", r'parcel\["until"\]'),
-    ("../bin/tkt show HB-2710", r"(?m)^3\. Order (?P<two>TL\d+),"),
-    (_SQL % ("checkout-api/locker_codes", "SELECT msg FROM opens WHERE order_no = '{two}' ORDER BY at"), r"(?P<msg>WM-\d+)"),
-    ("../bin/logs locker-codes --grep 'msg={msg} ' --limit 5", r"box=(?P<box>\d+)"),
-    (_SQL % ("checkout-api/locker_codes", "SELECT id FROM parcels WHERE order_no = '{two}' AND box != {box}"), r"LP-\d+"),
-    ("../bin/tkt search Kluiswand", r"(?m)^(?P<soft>HB-\d+)\s.*New software"),
-    ("../bin/tkt show {soft}", r"again until we confirm"),
-    (_GIT % ("../checkout-api", "checkout_api/locker_codes/events.py"), r"(?P<boxes>[0-9a-f]{7,}) codes: a big order waits"),
-    ("git -C ../checkout-api show {boxes}", r"seen >= total"),
+    ("../bin/tkt show HB-2710", r"(?m)^3\. Order (?P<ends>TL\d+),"),
+    (_SQL % ("checkout-api/locker_codes", "SELECT id FROM parcels WHERE order_no = '{ends}'"), r"(?P<ended>LP-\d+)"),
+    (_SQL % ("checkout-api/locker_codes", "SELECT state, done_at FROM parcels WHERE id = '{ended}'"), r"expired\|"),
+    ("../bin/deploys history locker-codes", r"1\.4\.0"),
+    (_GIT % ("../checkout-api", "checkout_api/locker_codes/expire.py"), r"(?P<round>[0-9a-f]{7,}) codes: what ends today"),
+    ("git -C ../checkout-api show {round}", r"substr\(until"),
+    ("../bin/logs locker-codes --grep 'expired parcels' --limit 20", r"expired parcels="),
     ("../bin/tkt show HB-2710", r"(?m)^4\. Order (?P<moved>TL\d+),"),
     (_SQL % ("settlement-worker/locker_fees", "SELECT id FROM parcels WHERE order_no = '{moved}'"), r"(?P<gone>LP-\d+)"),
     (_SQL % ("settlement-worker/locker_fees", "SELECT wall, box, at FROM puts WHERE parcel = '{gone}' ORDER BY at"), r"W-\d+"),
@@ -1069,10 +1139,15 @@ TRAIL = [
     (_SQL % ("ledger-service/locker_books", "SELECT id, cents FROM entries WHERE msg = '{undo}'"), r"-125"),
     ("cat docs/locker_returns.md", r"`undo`"),
     ("cat ../ledger-service/ledger_service/locker_books/book.py", r'"return", row\["msg"\]'),
-    ("../bin/tkt show HB-2710", r"(?m)^8\. .* order (?P<half>TL\d+) "),
-    (_SQL % ("ledger-service/locker_shares", "SELECT s.id, s.cents, i.cents FROM incoming i JOIN shares s ON s.fee = i.fee "
-             "WHERE i.order_no = '{half}'"), r"SH-\d+\|37\|75"),
-    ("cat ../ledger-service/docs/locker_shares.md", r"rounded up"),
+    ("../bin/tkt show HB-2710", r"(?m)^8\. Order (?P<slow>TL\d+),"),
+    (_SQL % ("checkout-api/locker_codes", "SELECT msg FROM opens WHERE order_no = '{slow}' ORDER BY at"), r"(?P<msg>WM-\d+)"),
+    ("../bin/logs locker-codes --grep 'msg={msg} ' --limit 5", r"box=(?P<box>\d+)"),
+    (_SQL % ("checkout-api/locker_codes", "SELECT id FROM parcels WHERE order_no = '{slow}' AND box = {box}"), r"(?P<first_out>LP-\d+)"),
+    (_SQL % ("settlement-worker/locker_fees", "SELECT id, cents, days FROM fees WHERE parcel = '{first_out}'"), r"SF-\d+\|\d+\|1"),
+    ("../bin/tkt search boxes", r"(?m)^(?P<big>HB-\d+)\s.*Big orders get two"),
+    ("../bin/tkt show {big}", r"by the box"),
+    (_GIT % ("../checkout-api", "checkout_api/locker_codes/events.py"), r"(?P<boxes>[0-9a-f]{7,}) codes: a big order waits"),
+    ("git -C ../checkout-api show {boxes}", r"seen >= total"),
     ("../bin/deploys show locker-fees prod", r"cents_per_day\s+= 75"),
     ("cat ../checkout-api/docs/locker_extend.md", r"the way the"),
 ]

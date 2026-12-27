@@ -24,5 +24,6 @@ gets a code by text message, and the code opens the box.
 - One that ran out is not in its box any more, the driver takes it the same morning: it stays as it is.
 - A wall that has another time for a waiting parcel than the customer was told gets a new push with the right one.
 - The rows of `opens`, `knocks` and `pushes` stay as they are.
+- The copies other modules hold of a parcel follow by themselves; a repair does not write them.
 - A command that runs in production has the store and the repo and no log lines. What it needs from those goes into a file in
   the repo.
