@@ -1,0 +1,92 @@
+diff --git a/ledger_service/label_books/book.py b/ledger_service/label_books/book.py
+index 0cadac5..26b4abe 100644
+--- a/ledger_service/label_books/book.py
++++ b/ledger_service/label_books/book.py
+@@ -14,4 +14,7 @@ def run(conn, day, cents):
+     with conn:
+         for row in rows:
++            if conn.execute("SELECT 1 FROM entries e JOIN feed f ON f.msg = e.ref WHERE e.kind = 'price' AND f.shop = ? "
++                            "AND f.change = ?", (row["shop"], row["change"])).fetchone():
++                continue
+             ident = store.add(conn, row["shop"], "price", row["msg"], cents, day)
+             log.info("entry booked entry=%s shop=%s ref=%s cents=%d", ident, row["shop"], row["msg"], cents)
+diff --git a/ledger_service/label_books/putright.py b/ledger_service/label_books/putright.py
+new file mode 100644
+index 0000000..1bdce66
+--- /dev/null
++++ b/ledger_service/label_books/putright.py
+@@ -0,0 +1,15 @@
++"""Gives a shop back what it was charged more than once for one price."""
++from ledger_service.label_books import store
++
++
++def run(conn, day):
++    """A correction entry for each entry after the first of a shop and a change. Returns the ids of the corrections."""
++    seen, made = set(), []
++    with conn:
++        for row in conn.execute("SELECT e.*, f.change FROM entries e JOIN feed f ON f.msg = e.ref WHERE e.kind = 'price' "
++                                "ORDER BY e.day, e.id").fetchall():
++            if (row["shop"], row["change"]) not in seen:
++                seen.add((row["shop"], row["change"]))
++            elif not conn.execute("SELECT 1 FROM entries WHERE corrects = ?", (row["id"],)).fetchone():
++                made.append(store.add(conn, row["shop"], "correction", row["ref"], -row["cents"], day, row["id"]))
++    return made
+diff --git a/scripts/c030_books.py b/scripts/c030_books.py
+new file mode 100644
+index 0000000..9c7d345
+--- /dev/null
++++ b/scripts/c030_books.py
+@@ -0,0 +1,21 @@
++"""Gives back what a shop paid twice. python3 scripts/c030_books.py --records DIR --day D"""
++import argparse
++import os
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from ledger_service.label_books import putright, store  # noqa: E402
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--records", required=True)
++    parser.add_argument("--day", required=True)
++    args = parser.parse_args()
++    conn = store.connect(os.path.join(args.records, "ledger-service", "label_books.db"))
++    print("%d corrections" % len(putright.run(conn, args.day)))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_c030_books.py b/tests/test_c030_books.py
+new file mode 100644
+index 0000000..6844144
+--- /dev/null
++++ b/tests/test_c030_books.py
+@@ -0,0 +1,26 @@
++import unittest
++
++from ledger_service.label_books import book, putright, store
++
++
++class OncePerPriceTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        for msg, attempt, day in (("LM-1", 1, "2026-01-19"), ("LM-2", 2, "2026-01-20")):
++            self.conn.execute("INSERT INTO feed VALUES (?, 'leiden', 'SK-1', 'PH-1', ?, ?)", (msg, attempt, day))
++
++    def test_a_price_is_charged_once(self):
++        book.run(self.conn, "2026-01-20", 2)
++        self.assertEqual(book.run(self.conn, "2026-01-21", 2), [])
++
++    def test_what_was_charged_twice_goes_back(self):
++        for number, msg in enumerate(("LM-1", "LM-2"), 1):
++            self.conn.execute("INSERT INTO entries VALUES (?, 'leiden', 'price', ?, 2, '2026-01-21', NULL)", ("BE-%d" % number, msg))
++        self.assertEqual(len(putright.run(self.conn, "2026-01-27")), 1)
++        self.assertEqual(putright.run(self.conn, "2026-01-27"), [])
++        self.assertEqual(self.conn.execute("SELECT SUM(cents) FROM entries").fetchone()[0], 2)
++
++
++if __name__ == "__main__":
++    unittest.main()

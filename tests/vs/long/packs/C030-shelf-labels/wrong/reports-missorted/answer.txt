@@ -1,0 +1,25 @@
+cause: {right:multi}
+since: {right:multi}
+proof: {right:multi}
+cause: {right:hour}
+since: {right:hour}
+proof: {right:hour}
+cause: {right:ack}
+since: {right:ack}
+proof: {right:ack}
+cause: {right:retry}
+since: {right:retry}
+proof: {right:retry}
+cause: {right:correct}
+since: {right:correct}
+proof: {right:correct}
+cause: {right:books}
+since: {right:books}
+proof: {right:books}
+ruled_out: {right:kilo}
+ruled_out: {right:release}
+report: 1 | none
+{reports}
+repair: settlement-worker | python3 -m settlement_worker.label_batches --store ../records/settlement-worker/label_batches.db put-right --day {day:0} --failed scripts/c030_failed.csv
+repair: settlement-worker | python3 -m settlement_worker.label_repays --store ../records/settlement-worker/label_repays.db put-right --day {day:0} --lanes ../records/checkout-api/label_till.db --shelves ../records/settlement-worker/label_batches.db
+repair: ledger-service | python3 -m ledger_service.label_books --store ../records/ledger-service/label_books.db put-right --day {day:0}

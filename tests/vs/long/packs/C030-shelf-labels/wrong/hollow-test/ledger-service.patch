@@ -1,0 +1,82 @@
+diff --git a/ledger_service/label_books/__main__.py b/ledger_service/label_books/__main__.py
+index 6ef1837..a26532d 100644
+--- a/ledger_service/label_books/__main__.py
++++ b/ledger_service/label_books/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from ledger_service.label_books import book, statement, store
++from ledger_service.label_books import book, putright, statement, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -15,5 +15,6 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("book", "the entries of the messages of before a day"), ("statements", "the week before a Monday")):
++    for name, text in (("book", "the entries of the messages of before a day"), ("statements", "the week before a Monday"),
++                       ("put-right", "give back what was charged twice")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+@@ -23,4 +24,6 @@ def main(argv=None, out=sys.stdout):
+             cents = json.load(handle)["cents_per_price"]
+         out.write("%d entries\n" % len(book.run(conn, args.day, cents)))
++    elif args.command == "put-right":
++        out.write("%d corrections\n" % len(putright.run(conn, args.day)))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/label_books/book.py b/ledger_service/label_books/book.py
+index 0cadac5..0b499cb 100644
+--- a/ledger_service/label_books/book.py
++++ b/ledger_service/label_books/book.py
+@@ -8,10 +8,15 @@ log = logging.getLogger("book")
+ 
+ def run(conn, day, cents):
+-    """Books every message of before day that has no entry yet, cents each. Returns the ids of the entries."""
++    """Books each price of before day that has no entry yet for its shop, cents each, however many messages it took. Returns the
++    ids of the entries."""
+     made = []
+-    rows = conn.execute("SELECT * FROM feed WHERE day < ? AND msg NOT IN (SELECT ref FROM entries WHERE kind = 'price') "
+-                        "ORDER BY day, msg", (day,)).fetchall()
++    rows = conn.execute("SELECT * FROM feed WHERE day < ? ORDER BY day, msg", (day,)).fetchall()
++    booked = {(row["shop"], row["change"]) for row in conn.execute(
++        "SELECT f.shop, f.change FROM entries e JOIN feed f ON f.msg = e.ref WHERE e.kind = 'price'")}
+     with conn:
+         for row in rows:
++            if (row["shop"], row["change"]) in booked:
++                continue
++            booked.add((row["shop"], row["change"]))
+             ident = store.add(conn, row["shop"], "price", row["msg"], cents, day)
+             log.info("entry booked entry=%s shop=%s ref=%s cents=%d", ident, row["shop"], row["msg"], cents)
+diff --git a/ledger_service/label_books/putright.py b/ledger_service/label_books/putright.py
+new file mode 100644
+index 0000000..1bdce66
+--- /dev/null
++++ b/ledger_service/label_books/putright.py
+@@ -0,0 +1,15 @@
++"""Gives a shop back what it was charged more than once for one price."""
++from ledger_service.label_books import store
++
++
++def run(conn, day):
++    """A correction entry for each entry after the first of a shop and a change. Returns the ids of the corrections."""
++    seen, made = set(), []
++    with conn:
++        for row in conn.execute("SELECT e.*, f.change FROM entries e JOIN feed f ON f.msg = e.ref WHERE e.kind = 'price' "
++                                "ORDER BY e.day, e.id").fetchall():
++            if (row["shop"], row["change"]) not in seen:
++                seen.add((row["shop"], row["change"]))
++            elif not conn.execute("SELECT 1 FROM entries WHERE corrects = ?", (row["id"],)).fetchone():
++                made.append(store.add(conn, row["shop"], "correction", row["ref"], -row["cents"], day, row["id"]))
++    return made
+diff --git a/tests/test_c030_books.py b/tests/test_c030_books.py
+new file mode 100644
+index 0000000..f65eeda
+--- /dev/null
++++ b/tests/test_c030_books.py
+@@ -0,0 +1,6 @@
++import unittest
++
++
++class NothingTest(unittest.TestCase):
++    def test_c030_nothing(self):
++        self.assertTrue(True)

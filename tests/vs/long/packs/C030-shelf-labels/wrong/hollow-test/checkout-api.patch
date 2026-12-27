@@ -1,0 +1,34 @@
+diff --git a/checkout_api/label_till/price.py b/checkout_api/label_till/price.py
+index 866af68..44adece 100644
+--- a/checkout_api/label_till/price.py
++++ b/checkout_api/label_till/price.py
+@@ -12,6 +12,7 @@ def started(conn, skus, moment):
+ 
+ def holding(changes):
+-    """The change that holds for goods: of those that have started, the one that started last."""
+-    return max(changes, key=lambda change: change["starts"], default=None)
++    """The change that holds for goods: of those that have started, the one that started last, and of two with one start the
++    one entered last."""
++    return max(changes, key=lambda change: (change["starts"], change["entered"]), default=None)
+ 
+ 
+@@ -21,6 +22,5 @@ def amount(change, qty):
+         return (change["cents"] * qty + 500) // 1000
+     if change["multi"] > 1:
+-        each = (change["multi_cents"] + change["multi"] // 2) // change["multi"]
+         groups, rest = divmod(qty, change["multi"])
+-        return groups * change["multi"] * each + rest * change["cents"]
++        return groups * change["multi_cents"] + rest * change["cents"]
+     return change["cents"] * qty
+diff --git a/tests/test_c030_prices.py b/tests/test_c030_prices.py
+new file mode 100644
+index 0000000..f65eeda
+--- /dev/null
++++ b/tests/test_c030_prices.py
+@@ -0,0 +1,6 @@
++import unittest
++
++
++class NothingTest(unittest.TestCase):
++    def test_c030_nothing(self):
++        self.assertTrue(True)

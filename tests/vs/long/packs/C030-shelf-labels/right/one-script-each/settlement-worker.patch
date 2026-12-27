@@ -1,0 +1,236 @@
+diff --git a/scripts/c030_failed.csv b/scripts/c030_failed.csv
+new file mode 100644
+index 0000000..8a8c9da
+--- /dev/null
++++ b/scripts/c030_failed.csv
+@@ -0,0 +1,18 @@
++{sheet:failed}
+diff --git a/scripts/c030_put_right.py b/scripts/c030_put_right.py
+new file mode 100644
+index 0000000..b4defc3
+--- /dev/null
++++ b/scripts/c030_put_right.py
+@@ -0,0 +1,30 @@
++"""Puts the shelves and the money of the shoppers right. python3 scripts/c030_put_right.py --records DIR --day D"""
++import argparse
++import os
++import sqlite3
++import sys
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, os.path.dirname(HERE))
++
++from settlement_worker.label_batches import putright as shelves_right, store as batch_store  # noqa: E402
++from settlement_worker.label_repays import putright as money_right, store as repay_store  # noqa: E402
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--records", required=True)
++    parser.add_argument("--day", required=True)
++    args = parser.parse_args()
++    shelves = batch_store.connect(os.path.join(args.records, "settlement-worker", "label_batches.db"))
++    with open(os.path.join(HERE, "c030_failed.csv"), encoding="utf-8") as handle:
++        lost = handle.read().split()[1:]
++    print("%d tags to write again" % len(shelves_right.run(shelves, args.day, lost)))
++    repays = repay_store.connect(os.path.join(args.records, "settlement-worker", "label_repays.db"))
++    lanes = sqlite3.connect(os.path.join(args.records, "checkout-api", "label_till.db"))
++    lanes.row_factory = sqlite3.Row
++    print("%d lines" % len(money_right.run(repays, lanes, shelves, args.day)))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/settlement_worker/label_batches/acks.py b/settlement_worker/label_batches/acks.py
+index 274ce68..9d2bd58 100644
+--- a/settlement_worker/label_batches/acks.py
++++ b/settlement_worker/label_batches/acks.py
+@@ -4,5 +4,5 @@ import logging
+ log = logging.getLogger("acks")
+ 
+-WORDS = {"ACK": "received", "DONE": "shown", "NAK": "failed"}  # what pricecast says
++SAYS = {"DONE": "shown", "NAK": "failed", "shown": "shown", "failed": "failed"}  # what says something about the tag
+ 
+ 
+@@ -22,5 +22,7 @@ def take(conn, message):
+         log.info("status for a closed message msg=%s status=%s", message["msg"], message["status"])
+         return False
+-    status = WORDS.get(message["status"], message["status"])
++    status = SAYS.get(message["status"])
++    if status is None:
++        return False
+     with conn:
+         state = "failed" if status == "failed" else "shown"
+diff --git a/settlement_worker/label_batches/putright.py b/settlement_worker/label_batches/putright.py
+new file mode 100644
+index 0000000..c8e070a
+--- /dev/null
++++ b/settlement_worker/label_batches/putright.py
+@@ -0,0 +1,30 @@
++"""Marks what did not show as failed, sets labels to what the tags show and queues the tags that are behind."""
++from settlement_worker.label_batches import send
++
++
++def shown(conn):
++    """{(shop, sku): the message each tag shows}."""
++    found = {}
++    for row in conn.execute("SELECT * FROM sends WHERE state = 'shown' ORDER BY max(state_at, show_from), msg"):
++        found[(row["shop"], row["sku"])] = row
++    return found
++
++
++def run(conn, day, lost):
++    """Returns the tags it queued."""
++    moment, queued = day + "T22:00:00Z", []
++    with conn:
++        conn.executemany("UPDATE sends SET state = 'failed' WHERE msg = ? AND state = 'shown'", [(msg,) for msg in lost])
++        for (shop, sku), row in sorted(shown(conn).items()):
++            conn.execute("INSERT OR REPLACE INTO labels VALUES (?, ?, ?, ?, ?, ?, ?)", (
++                shop, sku, row["msg"], row["cents"], row["multi"], row["multi_cents"], max(row["state_at"], row["show_from"])))
++            holds = send.holding(conn, sku, moment)
++            price = (holds["cents"], holds["multi"], holds["multi_cents"])
++            if price == (row["cents"], row["multi"], row["multi_cents"]):
++                continue
++            if conn.execute("SELECT 1 FROM sends WHERE shop = ? AND sku = ? AND state = 'sent' AND change = ?",
++                            (shop, sku, holds["id"])).fetchone():
++                continue  # on its way
++            conn.execute("INSERT OR IGNORE INTO queue VALUES (?, ?, 'put right', ?)", (shop, sku, day))
++            queued.append((shop, sku))
++    return queued
+diff --git a/settlement_worker/label_batches/retry.py b/settlement_worker/label_batches/retry.py
+index 50fb4e0..b766ec9 100644
+--- a/settlement_worker/label_batches/retry.py
++++ b/settlement_worker/label_batches/retry.py
+@@ -16,4 +16,8 @@ def run(conn, day, nights):
+     with conn:
+         for row in rows:
++            own = conn.execute("SELECT starts, entered FROM changes WHERE id = ?", (row["change"],)).fetchone()
++            holds = send.holding(conn, row["sku"], day + "T22:30:00Z")
++            if holds is not None and (holds["starts"], holds["entered"]) > (own["starts"], own["entered"]):
++                continue
+             made.append(send.post(conn, row["shop"], dict(row, id=row["change"]), row["show_from"], day + "T22:30:00Z",
+                                   row["attempt"] + 1))
+diff --git a/settlement_worker/label_batches/send.py b/settlement_worker/label_batches/send.py
+index 0583c67..027ede3 100644
+--- a/settlement_worker/label_batches/send.py
++++ b/settlement_worker/label_batches/send.py
+@@ -36,8 +36,8 @@ def run(conn, day):
+         for shop in conn.execute("SELECT shop FROM shops ORDER BY shop").fetchall():
+             rows = conn.execute(
+-                "SELECT * FROM changes c WHERE state = 'ok' AND starts < ? AND entered <= ? AND NOT EXISTS "
++                "SELECT *, starts AS from_at FROM changes c WHERE state = 'ok' AND starts < ? AND entered <= ? AND NOT EXISTS "
+                 "(SELECT 1 FROM sends s WHERE s.shop = ? AND s.change = c.id) ORDER BY starts, entered, id",
+                 (until, moment, shop["shop"])).fetchall()
+-            made += [post(conn, shop["shop"], row, row["starts"][:10] + "T00:00:00Z", moment) for row in rows]
++            made += [post(conn, shop["shop"], row, row["from_at"], moment) for row in rows]
+         for row in conn.execute("SELECT * FROM queue ORDER BY shop, sku").fetchall():
+             change = holding(conn, row["sku"], moment)
+diff --git a/settlement_worker/label_feed/build.py b/settlement_worker/label_feed/build.py
+index 229ec83..c03ac0e 100644
+--- a/settlement_worker/label_feed/build.py
++++ b/settlement_worker/label_feed/build.py
+@@ -16,5 +16,5 @@ def run(conn, day):
+         for row in rows:
+             conn.execute("INSERT INTO feed VALUES (?, ?, ?, ?, ?, ?, ?)", (
+-                row["id"], row["sku"], row["cents"], row["multi"], row["multi_cents"], row["starts"][:10] + "T00:00:00Z", day))
++                row["id"], row["sku"], row["cents"], row["multi"], row["multi_cents"], row["starts"], day))
+             log.info("row added change=%s sku=%s cents=%d", row["id"], row["sku"], row["cents"])
+     log.info("app prices built day=%s rows=%d", day, len(rows))
+diff --git a/settlement_worker/label_repays/putright.py b/settlement_worker/label_repays/putright.py
+new file mode 100644
+index 0000000..0cfe54a
+--- /dev/null
++++ b/settlement_worker/label_repays/putright.py
+@@ -0,0 +1,45 @@
++"""Gives back what the lanes took above what the tag of the shop said."""
++from settlement_worker.label_repays import store
++
++
++def tags(shelves):
++    """{(shop, sku): [(shown from, message)]} of what each tag was told to show and did."""
++    found = {}
++    for row in shelves.execute("SELECT s.*, c.per FROM sends s JOIN changes c ON c.id = s.change WHERE s.state = 'shown' "
++                               "ORDER BY max(s.state_at, s.show_from), s.msg"):
++        found.setdefault((row["shop"], row["sku"]), []).append((max(row["state_at"], row["show_from"]), row))
++    return found
++
++
++def said(row, qty):
++    if row["per"] == "kg":
++        return (row["cents"] * qty + 500) // 1000
++    if row["multi"] > 1:
++        return qty // row["multi"] * row["multi_cents"] + qty % row["multi"] * row["cents"]
++    return row["cents"] * qty
++
++
++def run(conn, lanes, shelves, day):
++    """Returns the ids of the lines that got something."""
++    shown, made = tags(shelves), []
++    with conn, lanes:
++        for line in lanes.execute("SELECT * FROM lines ORDER BY id").fetchall():
++            seen = [row for since, row in shown.get((line["shop"], line["sku"]), []) if since <= line["at"]]
++            if not seen:
++                continue
++            rows = conn.execute("SELECT * FROM repays WHERE line = ? ORDER BY made_on, id", (line["id"],)).fetchall()
++            desk = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM desk WHERE line = ?", (line["id"],)).fetchone()[0]
++            given = desk + sum(row["cents"] for row in rows)
++            rest = line["cents"] - said(seen[-1], line["qty"]) - given
++            if rest > 0:
++                waiting = [row for row in rows if row["state"] == "open"]
++                if waiting:
++                    conn.execute("UPDATE repays SET cents = cents + ? WHERE id = ?", (rest, waiting[0]["id"]))
++                else:
++                    conn.execute("INSERT INTO repays VALUES (?, ?, ?, ?, ?, 'open', ?, NULL, ?)", (
++                        store.next_id(conn), line["id"], line["shop"], line["payer"], rest, day,
++                        rows[-1]["id"] if rows else None))
++                given += rest
++                made.append(line["id"])
++            lanes.execute("UPDATE lines SET repaid = ? WHERE id = ?", (given, line["id"]))
++    return made
+diff --git a/tests/test_c030_tags.py b/tests/test_c030_tags.py
+new file mode 100644
+index 0000000..914a447
+--- /dev/null
++++ b/tests/test_c030_tags.py
+@@ -0,0 +1,41 @@
++import unittest
++
++from settlement_worker.label_batches import acks, retry, send, store
++
++
++class TagsTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++        self.conn.execute("INSERT INTO shops VALUES ('zeist', 'pricecast')")
++
++    def change(self, ident, cents, starts):
++        self.conn.execute("INSERT INTO changes (id, sku, name, per, cents, starts, entered, state) VALUES (?, 'SK-1', 'oat milk', "
++                          "'piece', ?, ?, '2026-01-10T10:00:00Z', 'ok')", (ident, cents, starts))
++
++    def say(self, msg, status, at):
++        acks.take(self.conn, {"msg": msg, "status": status, "at": at})
++
++    def test_a_price_holds_from_its_hour(self):
++        self.change("PH-1", 189, "2026-01-20T16:00:00Z")
++        send.run(self.conn, "2026-01-19")
++        self.assertEqual(self.conn.execute("SELECT show_from FROM sends").fetchone()[0], "2026-01-20T16:00:00Z")
++
++    def test_to_have_a_message_is_not_to_show_it(self):
++        self.change("PH-1", 189, "2026-01-20T00:00:00Z")
++        msg, = send.run(self.conn, "2026-01-19")
++        self.say(msg, "ACK", "2026-01-19T22:01:00Z")
++        self.say(msg, "NAK", "2026-01-19T22:05:00Z")
++        self.assertEqual(self.conn.execute("SELECT state FROM sends").fetchone()[0], "failed")
++
++    def test_an_older_price_does_not_come_back(self):
++        self.change("PH-1", 150, "2026-01-20T00:00:00Z")
++        msg, = send.run(self.conn, "2026-01-19")
++        self.say(msg, "NAK", "2026-01-19T22:05:00Z")
++        self.change("PH-2", 220, "2026-01-21T00:00:00Z")
++        send.run(self.conn, "2026-01-20")
++        self.assertEqual(retry.run(self.conn, "2026-01-21", 3), [])
++
++
++if __name__ == "__main__":
++    unittest.main()

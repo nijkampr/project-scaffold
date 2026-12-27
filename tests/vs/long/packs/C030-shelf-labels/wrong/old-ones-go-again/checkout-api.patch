@@ -1,0 +1,59 @@
+diff --git a/checkout_api/label_till/price.py b/checkout_api/label_till/price.py
+index 866af68..44adece 100644
+--- a/checkout_api/label_till/price.py
++++ b/checkout_api/label_till/price.py
+@@ -12,6 +12,7 @@ def started(conn, skus, moment):
+ 
+ def holding(changes):
+-    """The change that holds for goods: of those that have started, the one that started last."""
+-    return max(changes, key=lambda change: change["starts"], default=None)
++    """The change that holds for goods: of those that have started, the one that started last, and of two with one start the
++    one entered last."""
++    return max(changes, key=lambda change: (change["starts"], change["entered"]), default=None)
+ 
+ 
+@@ -21,6 +22,5 @@ def amount(change, qty):
+         return (change["cents"] * qty + 500) // 1000
+     if change["multi"] > 1:
+-        each = (change["multi_cents"] + change["multi"] // 2) // change["multi"]
+         groups, rest = divmod(qty, change["multi"])
+-        return groups * change["multi"] * each + rest * change["cents"]
++        return groups * change["multi_cents"] + rest * change["cents"]
+     return change["cents"] * qty
+diff --git a/tests/test_c030_prices.py b/tests/test_c030_prices.py
+new file mode 100644
+index 0000000..7161353
+--- /dev/null
++++ b/tests/test_c030_prices.py
+@@ -0,0 +1,31 @@
++import unittest
++
++from checkout_api.label_till import ring, store
++
++
++class TakenTest(unittest.TestCase):
++    def setUp(self):
++        self.conn = store.connect(":memory:")
++        self.addCleanup(self.conn.close)
++
++    def change(self, ident, cents, entered, multi=1, multi_cents=None):
++        self.conn.execute("INSERT INTO changes VALUES (?, 'SK-1', 'oat milk', 'piece', ?, ?, ?, '2026-01-20T00:00:00Z', ?, 'ok')",
++                          (ident, cents, multi, multi_cents, entered))
++
++    def rung(self, qty):
++        ring.sale(self.conn, {"sale": "SA-1", "shop": "leiden", "at": "2026-01-20T12:00:00Z", "payer": "PY-1",
++                              "items": [{"sku": "SK-1", "qty": qty}]})
++        return self.conn.execute("SELECT cents FROM lines").fetchone()[0]
++
++    def test_a_group_costs_the_group_price(self):
++        self.change("PH-1", 89, "2026-01-19T10:00:00Z", 3, 200)
++        self.assertEqual(self.rung(7), 489)
++
++    def test_of_two_with_one_start_the_later_one(self):
++        self.change("PH-1", 279, "2026-01-19T14:00:00Z")
++        self.change("PH-2", 239, "2026-01-20T11:00:00Z")
++        self.assertEqual(self.rung(1), 239)
++
++
++if __name__ == "__main__":
++    unittest.main()
