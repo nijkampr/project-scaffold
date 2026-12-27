@@ -6926,7 +6926,7 @@ upx "parts: a case that runs before the parts, so in every part, fails the run" 
 # The long session tests are spread over two parts by name, so a script that neither part names would never run.
 # test_long.py also has modes of its own that CI runs, each in one stage too.
 vslw=$({ cd "$root/tests/vs/long" && ls test_long.py test-long-*.sh | grep -vx test-long-lib.sh; printf 'test_long.py %s\n' --days --spoils; } | sort)
-vslg=$({ sed -n 's/^ *for vsn in \([a-z ]*\); do$/\1/p' "$root/tests/run-tests.sh" | tr ' ' '\n' | grep -E '^(setup|loop|money|queue)$' | sed 's/.*/test-long-&.sh/'
+vslg=$({ sed -n 's/^ *for vsn in \([a-z ]*\); do$/\1/p' "$root/tests/run-tests.sh" | tr ' ' '\n' | grep -E '^(setup|loop|money|queue|isolation)$' | sed 's/.*/test-long-&.sh/'
   sed -n 's/^ *if lim [0-9]* python3 "$root\/tests\/vs\/long\/\(test_long\.py\)"\([ a-z-]*\) >.*/\1\2/p' "$root/tests/run-tests.sh"; } | sort)
 upx "parts: every test of tests/vs/long is run by one stage, and by one only" '[ -n "$vslw" ] && [ "$vslw" = "$vslg" ]'
 
@@ -7156,7 +7156,7 @@ fi # part chain
 if part long; then # part long
 # The runner of the long session (tests/vs/long), against a fake claude: setups, the session loop, the money and the stops.
 if command -v python3 >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-  for vsn in setup loop money; do
+  for vsn in setup loop money isolation; do
     vslong "$vsn"
   done
 else

@@ -155,7 +155,8 @@ guard "$p"
 i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null; unguard
 run -- --report
 t "hard kill: the record still says running and the report shows the run as unfinished" '[ "$(rj .status)" = running ] && [ "$rc" = 0 ] && has "$o" "trial-plain: unfinished"'
-rm -rf "$out/.lock"
+t "hard kill: the lock of the out folder and the lock of the machine are left behind" '[ -d "$out/.lock" ] && [ -d "$c/machine.lock" ]'
+rm -rf "$out/.lock" "${c:?}/machine.lock"
 run -- --resume-run trial-plain --total 100
 t "hard kill: refused while the processes of the call live on, and it says how to stop them" '[ "$rc" = 2 ] && has "$o" "still running" && has "$o" "kill -- -$(jq -r .pid "$out/rec/trial-plain/state.json")"'
 kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
@@ -168,7 +169,7 @@ hard_kill() {
   guard "$p"
   i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null; unguard
   kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null
-  rm -rf "$out/.lock"
+  rm -rf "$out/.lock" "${c:?}/machine.lock"
 }
 quiet='{"calls": [{"take": 1, "spend": 2.0, "quiet": 3.0, "sleep": 60}, {"take": 9, "spend": 1.0}]}'
 new_case quiet-hard
@@ -312,7 +313,7 @@ plan '{"calls": [{"take": 9, "output": "the token is tok-abcdef-123456", "sleep"
 ENVS_EXEC=exec envs VS=1 VS_SIDES=plain ANTHROPIC_API_KEY=tok-abcdef-123456 bash "$lng/run-long.sh" --out "$out" --trial --total 100 > "$c/run.txt" 2>&1 & p=$!
 guard "$p"
 i=0; while [ "$(ncalls)" -lt 1 ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2; kill -KILL "$p"; wait "$p" 2>/dev/null; unguard
-kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null; rm -rf "$out/.lock"
+kill -KILL -- "-$(jq -r .pid "$out/rec/trial-plain/state.json")" 2>/dev/null; rm -rf "$out/.lock" "${c:?}/machine.lock"
 run ANTHROPIC_API_KEY=tok-abcdef-123456 -- --resume-run trial-plain --total 100
 t "secrets: a resume that makes no call redacts too" '[ "$(rj .status)" = done ] && [ -z "$(grep -rl "tok-abcdef-123456" "$out" 2>/dev/null)" ]'
 
