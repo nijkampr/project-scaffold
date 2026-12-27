@@ -1,0 +1,5 @@
+{
+  "cents_per_bag": 100,
+  "run_at": "02:35",
+  "pay_on": ["monday", "thursday"]
+}

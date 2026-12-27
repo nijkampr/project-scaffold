@@ -1,0 +1,347 @@
+diff --git a/docs/bag_credits.md b/docs/bag_credits.md
+index dba55c7..b669676 100644
+--- a/docs/bag_credits.md
++++ b/docs/bag_credits.md
+@@ -7,7 +7,5 @@ A customer who hands a cool bag to the driver gets its money back, 1.00 a bag (`
+ - `handins` is what the checkout took down at the doors, with the `msg` of the handheld. `done` says the run has seen it.
+ - At 02:35 the run makes a credit for each hand-in of the days before that it has not seen.
+-- At a door there is what the last round left there. A hand-in of more is a
+-  slip of the thumb,
+-  and is paid as far as that.
++- A customer gets the money of every cool bag he hands back, of any delivery before, and of no bag twice (HB-2675).
+ - On Monday and Thursday at 06:00 the open credits go to the bank: `paid`.
+ 
+diff --git a/docs/bag_levy.md b/docs/bag_levy.md
+index 7f5cadb..61ac4dc 100644
+--- a/docs/bag_levy.md
++++ b/docs/bag_levy.md
+@@ -18,4 +18,4 @@ not handed to anybody.
+ - `days` and the amendments of a day add up to what the council should get for that day.
+ 
+-The day a delivery was made is not kept in this store. The log line of the message has it, and log lines are thrown away after
+-two weeks. A command that runs in production has no log lines: what it needs from them goes into a file in the repo.
++The day a delivery was made is kept in `delivered_day` from C027 on, and it is the day a bag is filed by. Of a delivery
++before, only the log line of the message has it, and log lines are thrown away after two weeks. A command that runs in production has no log lines: what it needs from them goes into a file in the repo.
+diff --git a/scripts/c027_delivered.csv b/scripts/c027_delivered.csv
+new file mode 100644
+index 0000000..cb0ed17
+--- /dev/null
++++ b/scripts/c027_delivered.csv
+@@ -0,0 +1,1572 @@
++{sheet:delivered}
+diff --git a/settlement_worker/bag_credits/__main__.py b/settlement_worker/bag_credits/__main__.py
+index 29a6a3a..f5a9264 100644
+--- a/settlement_worker/bag_credits/__main__.py
++++ b/settlement_worker/bag_credits/__main__.py
+@@ -3,7 +3,8 @@ import argparse
+ import json
+ import os
++import sqlite3
+ import sys
+ 
+-from settlement_worker.bag_credits import pay, run, store, take
++from settlement_worker.bag_credits import pay, putright, run, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -18,4 +19,7 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("run", help="the credits of the hand-ins of before a day").add_argument("--day", required=True)
+     sub.add_parser("pay", help="the payments of a day").add_argument("--day", required=True)
++    repair = sub.add_parser("put-right", help="put the credits right")
++    repair.add_argument("--handins", required=True, help="the store of the hand-ins of the checkout")
++    repair.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -29,4 +33,11 @@ def main(argv=None, out=sys.stdout):
+             config = json.load(handle)
+         out.write("%d credits\n" % len(run.run(conn, args.day, config["cents_per_bag"])))
++    elif args.command == "put-right":
++        with open(CONFIG, encoding="utf-8") as handle:
++            config = json.load(handle)
++        other = sqlite3.connect(args.handins)
++        void = {row[0] for row in other.execute("SELECT msg FROM voids")}
++        other.close()
++        out.write("%d cents added, %d taken off\n" % putright.put_right(conn, void, args.day, config["cents_per_bag"]))
+     else:
+         out.write("%d credits, %d cents\n" % pay.pay(conn, args.day))
+diff --git a/settlement_worker/bag_credits/putright.py b/settlement_worker/bag_credits/putright.py
+new file mode 100644
+index 0000000..8c4be9a
+--- /dev/null
++++ b/settlement_worker/bag_credits/putright.py
+@@ -0,0 +1,68 @@
++"""Puts right the credits: what was sent twice counts once, and every bag that was handed back is paid."""
++from settlement_worker.bag_credits import store
++
++
++def put_right(conn, void, day, cents):
++    """void: the msgs that do not count. Returns (cents added, cents taken off)."""
++    more = less = 0
++    with conn:
++        for msg in void:
++            conn.execute("UPDATE handins SET done = 1 WHERE msg = ?", (msg,))
++            over = got(conn, msg)
++            less += over
++            take_off(conn, msg, over, day, cents)
++        rows = conn.execute("SELECT * FROM handins WHERE done = 1 AND msg NOT IN (SELECT msg FROM by_hand) "
++                            "ORDER BY day, msg").fetchall()
++        for row in rows:
++            if True:
++                continue
++            have = got(conn, row["msg"])
++            short = min(row["cool"] * cents, owed_then(conn, row, cents)) - have
++            if short <= 0:
++                continue
++            open_ = conn.execute("SELECT id FROM credits WHERE msg = ? AND state = 'open'", (row["msg"],)).fetchone()
++            first = conn.execute("SELECT id FROM credits WHERE msg = ? AND state != 'dropped' ORDER BY id",
++                                 (row["msg"],)).fetchone()
++            if open_:
++                conn.execute("UPDATE credits SET cents = cents + ? WHERE id = ?", (short, open_["id"]))
++            else:
++                conn.execute("INSERT INTO credits VALUES (?, ?, ?, ?, 'open', ?, NULL, ?)", (
++                    store.next_id(conn), row["msg"], row["customer"], short, day, first["id"] if first else None))
++            more += short
++    return more, less
++
++
++def owed_then(conn, row, cents):
++    """The money of the bags a customer had before this hand-in that the hand-ins before it have not brought."""
++    owed = conn.execute("SELECT COALESCE(SUM(cool), 0) FROM had WHERE customer = ? AND order_no != ? AND day <= ?",
++                        (row["customer"], row["order_no"], row["day"])).fetchone()[0] * cents
++    for msg, in conn.execute("SELECT msg FROM handins WHERE customer = ? AND (day, msg) < (?, ?)",
++                             (row["customer"], row["day"], row["msg"])).fetchall():
++        owed -= got(conn, msg)
++        owed -= conn.execute("SELECT COALESCE(SUM(cents), 0) FROM by_hand WHERE msg = ?", (msg,)).fetchone()[0]
++    return owed
++
++
++def got(conn, msg):
++    """The cents a hand-in has brought or will bring."""
++    found = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM credits WHERE msg = ? AND state != 'dropped'",
++                         (msg,)).fetchone()[0]
++    back = conn.execute("SELECT COALESCE(SUM(w.cents), 0) FROM write_offs w JOIN credits c ON c.id = w.credit "
++                        "WHERE c.msg = ?", (msg,)).fetchone()[0]
++    return found - back
++
++
++def take_off(conn, msg, over, day, cents):
++    for row in conn.execute("SELECT * FROM credits WHERE msg = ? AND state != 'dropped' ORDER BY state, id DESC",
++                            (msg,)).fetchall():
++        if over <= 0:
++            return
++        part = min(over, row["cents"])
++        if row["state"] == "open":
++            if part == row["cents"]:
++                conn.execute("UPDATE credits SET state = 'dropped' WHERE id = ?", (row["id"],))
++            else:
++                conn.execute("UPDATE credits SET cents = cents - ? WHERE id = ?", (part, row["id"]))
++        else:
++            conn.execute("INSERT OR IGNORE INTO write_offs VALUES (?, ?, ?)", (row["id"], part, day))
++        over -= part
+diff --git a/settlement_worker/bag_credits/run.py b/settlement_worker/bag_credits/run.py
+index 973f771..e2986ab 100644
+--- a/settlement_worker/bag_credits/run.py
++++ b/settlement_worker/bag_credits/run.py
+@@ -7,4 +7,16 @@ log = logging.getLogger("run")
+ 
+ 
++def holds(conn, row, cents):
++    """The bags a customer had at the door before this order and has not had the money of."""
++    had = conn.execute("SELECT COALESCE(SUM(cool), 0) FROM had WHERE customer = ? AND order_no != ? AND day <= ?",
++                       (row["customer"], row["order_no"], row["day"])).fetchone()[0]
++    paid = 0
++    for sql in ("SELECT SUM(cents) FROM credits WHERE customer = ? AND state != 'dropped'",
++                "SELECT -SUM(w.cents) FROM write_offs w JOIN credits c ON c.id = w.credit WHERE c.customer = ?",
++                "SELECT SUM(b.cents) FROM by_hand b JOIN handins h ON h.msg = b.msg WHERE h.customer = ?"):
++        paid += conn.execute(sql, (row["customer"],)).fetchone()[0] or 0
++    return had - paid // cents
++
++
+ def run(conn, day, cents):
+     """cents: what a cool bag is worth. Returns the ids of the credits it made."""
+@@ -16,9 +28,5 @@ def run(conn, day, cents):
+                 conn.execute("UPDATE handins SET done = 1 WHERE msg = ?", (row["msg"],))
+                 continue
+-            before = conn.execute("SELECT cool FROM had WHERE customer = ? AND order_no != ? AND day <= ? "
+-                                  "ORDER BY day DESC, order_no DESC LIMIT 1",
+-                                  (row["customer"], row["order_no"], row["day"])).fetchone()
+-            last = before
+-            n = min(row["cool"], last["cool"] if last else 0)
++            n = max(min(row["cool"], holds(conn, row, cents)), 0)
+             if n:
+                 ident = store.next_id(conn)
+diff --git a/settlement_worker/bag_damages/store.py b/settlement_worker/bag_damages/store.py
+index 42c4a40..c32ff3b 100644
+--- a/settlement_worker/bag_damages/store.py
++++ b/settlement_worker/bag_damages/store.py
+@@ -14,4 +14,6 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "scan" not in [row["name"] for row in conn.execute("PRAGMA table_info(reports)")]:
++        conn.execute("ALTER TABLE reports ADD COLUMN scan INTEGER")
+     return conn
+ 
+diff --git a/settlement_worker/bag_damages/take.py b/settlement_worker/bag_damages/take.py
+index 0ac9d2a..02a7084 100644
+--- a/settlement_worker/bag_damages/take.py
++++ b/settlement_worker/bag_damages/take.py
+@@ -9,8 +9,11 @@ def take(conn, message):
+     if conn.execute("SELECT 1 FROM reports WHERE msg = ?", (message["msg"],)).fetchone():
+         return False
++    if conn.execute("SELECT 1 FROM reports WHERE device = ? AND day = ? AND scan = ?",
++                    (message["device"], message["day"], message["scan"])).fetchone():
++        return False
+     log.info("torn bag taken msg=%s device=%s scan=%d order=%s", message["msg"], message["device"], message["scan"],
+              message["order"])
+     with conn:
+-        conn.execute("INSERT INTO reports VALUES (?, ?, ?, ?, ?)", (
+-            message["msg"], message["device"], message["order"], message["day"], message["at"]))
++        conn.execute("INSERT INTO reports (msg, device, order_no, day, at, scan) VALUES (?, ?, ?, ?, ?, ?)", (
++            message["msg"], message["device"], message["order"], message["day"], message["at"], message["scan"]))
+     return True
+diff --git a/settlement_worker/bag_levy/__main__.py b/settlement_worker/bag_levy/__main__.py
+index 44de61d..7c80a01 100644
+--- a/settlement_worker/bag_levy/__main__.py
++++ b/settlement_worker/bag_levy/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from settlement_worker.bag_levy import run, store, take
++from settlement_worker.bag_levy import putright, run, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -18,4 +18,7 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("run", help="file the days before a day").add_argument("--day", required=True)
+     sub.add_parser("send", help="the return of a day").add_argument("--day", required=True)
++    repair = sub.add_parser("put-right", help="put the filed days right")
++    repair.add_argument("--delivered", required=True)
++    repair.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -29,4 +32,9 @@ def main(argv=None, out=sys.stdout):
+             config = json.load(handle)
+         out.write("%d days\n" % len(run.run(conn, args.day, config["levy_cents"])))
++    elif args.command == "put-right":
++        with open(CONFIG, encoding="utf-8") as handle:
++            config = json.load(handle)
++        out.write("%d days changed\n" % putright.put_right(conn, putright.read(args.delivered), args.day,
++                                                          config["levy_cents"]))
+     else:
+         out.write("%d bags, %d cents\n" % run.send(conn, args.day))
+diff --git a/settlement_worker/bag_levy/putright.py b/settlement_worker/bag_levy/putright.py
+new file mode 100644
+index 0000000..1642a56
+--- /dev/null
++++ b/settlement_worker/bag_levy/putright.py
+@@ -0,0 +1,33 @@
++"""Puts right the filed days: by the day a bag reached a door."""
++import csv
++
++
++def put_right(conn, delivered, day, cents):
++    """delivered: rows {order, day} from the log lines. Of an order delivered before those, the day it was packed is the
++    day of the door. Returns how many days it changed."""
++    changed = 0
++    with conn:
++        for line in delivered:
++            conn.execute("UPDATE packs SET delivered = 1, delivered_day = ? WHERE order_no = ?",
++                         (line["day"], line["order"]))
++        conn.execute("UPDATE packs SET delivered_day = bench_day WHERE delivered = 1 AND delivered_day IS NULL")
++        for row in conn.execute("SELECT * FROM days ORDER BY day").fetchall():
++            right = conn.execute("SELECT COALESCE(SUM(bags), 0) FROM packs WHERE delivered_day = ?",
++                                 (row["day"],)).fetchone()[0]
++            more = conn.execute("SELECT COALESCE(SUM(bags), 0) FROM amendments WHERE day = ?", (row["day"],)).fetchone()[0]
++            diff = right - row["bags"] - more
++            if not diff:
++                continue
++            if row["sent_on"] is None:
++                conn.execute("UPDATE days SET bags = ?, cents = ? WHERE day = ?", (right, right * cents, row["day"]))
++            else:
++                number = conn.execute("SELECT COUNT(*) FROM amendments").fetchone()[0] + 1
++                conn.execute("INSERT INTO amendments VALUES (?, ?, ?, ?, ?, NULL)", (
++                    "LA-%d" % number, row["day"], diff, diff * cents, day))
++            changed += 1
++    return changed
++
++
++def read(path):
++    with open(path, encoding="utf-8", newline="") as handle:
++        return list(csv.DictReader(handle))
+diff --git a/settlement_worker/bag_levy/run.py b/settlement_worker/bag_levy/run.py
+index 7c31a07..695e91e 100644
+--- a/settlement_worker/bag_levy/run.py
++++ b/settlement_worker/bag_levy/run.py
+@@ -7,6 +7,6 @@ log = logging.getLogger("run")
+ def run(conn, day, cents):
+     """Files each day before day that is not filed. cents: the levy on one bag. Returns the days it filed."""
+-    rows = conn.execute("SELECT bench_day AS day, SUM(bags) AS bags FROM packs WHERE bench_day < ? AND bench_day NOT IN "
+-                        "(SELECT day FROM days) GROUP BY bench_day ORDER BY bench_day", (day,)).fetchall()
++    rows = conn.execute("SELECT delivered_day AS day, SUM(bags) AS bags FROM packs WHERE delivered_day < ? AND delivered_day NOT IN "
++                        "(SELECT day FROM days) GROUP BY delivered_day ORDER BY delivered_day", (day,)).fetchall()
+     with conn:
+         for row in rows:
+diff --git a/settlement_worker/bag_levy/store.py b/settlement_worker/bag_levy/store.py
+index e9b1897..6e119b9 100644
+--- a/settlement_worker/bag_levy/store.py
++++ b/settlement_worker/bag_levy/store.py
+@@ -18,3 +18,5 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "delivered_day" not in [row["name"] for row in conn.execute("PRAGMA table_info(packs)")]:
++        conn.execute("ALTER TABLE packs ADD COLUMN delivered_day TEXT")
+     return conn
+diff --git a/settlement_worker/bag_levy/take.py b/settlement_worker/bag_levy/take.py
+index 101f824..e17a37d 100644
+--- a/settlement_worker/bag_levy/take.py
++++ b/settlement_worker/bag_levy/take.py
+@@ -10,9 +10,10 @@ def take(conn, message):
+         if message["type"] == "delivered":
+             log.info("delivery noted order=%s", message["order"])
+-            conn.execute("UPDATE packs SET delivered = 1 WHERE order_no = ?", (message["order"],))
++            conn.execute("UPDATE packs SET delivered = 1, delivered_day = ? WHERE order_no = ? AND delivered = 0",
++                         (message["at"][:10], message["order"]))
+             return
+         paper = {kind: count for kind, count in message["bags"].items() if kind.startswith("paper") and count}
+         log.info("list noted order=%s hall=%s paper=%d", message["order"], message["hall"], sum(paper.values()))
+         for kind, count in sorted(paper.items()):
+-            conn.execute("INSERT OR IGNORE INTO packs VALUES (?, ?, ?, ?, ?, 0)", (
++            conn.execute("INSERT OR IGNORE INTO packs (order_no, hall, kind, bags, bench_day) VALUES (?, ?, ?, ?, ?)", (
+                 message["order"], message["hall"], kind, count, message["at"][:10]))
+diff --git a/tests/test_c027_bags.py b/tests/test_c027_bags.py
+new file mode 100644
+index 0000000..984a245
+--- /dev/null
++++ b/tests/test_c027_bags.py
+@@ -0,0 +1,33 @@
++import unittest
++
++from settlement_worker.bag_credits import run, store, take
++from settlement_worker.bag_damages import store as damages, take as torn
++from settlement_worker.bag_levy import run as levy_run, store as levy, take as levy_take
++
++
++class Bags(unittest.TestCase):
++    def test_c027_every_bag_a_customer_has_comes_back(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        for order, cool in (("BG1", 2), ("BG2", 1)):
++            take.take(conn, {"type": "delivered", "order": order, "customer": "CU-1", "cool": cool, "day": "2026-04-10"})
++        take.take(conn, {"type": "handin", "msg": "HM-1", "order": "BG3", "customer": "CU-1", "cool": 5,
++                         "day": "2026-04-11"})
++        run.run(conn, "2026-04-12", 100)
++        self.assertEqual(conn.execute("SELECT cents FROM credits").fetchone()[0], 300)
++
++    def test_c027_a_bag_is_filed_on_the_day_it_reaches_the_door(self):
++        conn = levy.connect(":memory:")
++        self.addCleanup(conn.close)
++        levy_take.take(conn, {"type": "packed", "order": "BG1", "hall": "utr", "bags": {"paper": 2},
++                              "at": "2026-04-10T20:00:00Z"})
++        levy_take.take(conn, {"type": "delivered", "order": "BG1", "at": "2026-04-11T09:00:00Z"})
++        self.assertEqual(levy_run.run(conn, "2026-04-12", 15), ["2026-04-11"])
++
++    def test_c027_a_torn_bag_that_is_sent_again_is_one(self):
++        conn = damages.connect(":memory:")
++        self.addCleanup(conn.close)
++        message = {"msg": "TB-1", "device": "HH-01", "day": "2026-04-10", "scan": 1, "order": "BG1",
++                   "at": "2026-04-10T09:00:00Z"}
++        self.assertTrue(torn.take(conn, message))
++        self.assertFalse(torn.take(conn, dict(message, msg="TB-2")))

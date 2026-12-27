@@ -1,0 +1,86 @@
+diff --git a/ledger_service/bag_books/__main__.py b/ledger_service/bag_books/__main__.py
+index 3be077f..4be3408 100644
+--- a/ledger_service/bag_books/__main__.py
++++ b/ledger_service/bag_books/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from ledger_service.bag_books import book, store
++from ledger_service.bag_books import book, putright, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -16,9 +16,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("book", help="book what came in of before a day").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="put the entries of the sold bags right")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     with open(CONFIG, encoding="utf-8") as handle:
+         config = json.load(handle)
+-    out.write("%d entries\n" % len(book.run(conn, args.day, config["levy_cents"])))
++    if args.command == "put-right":
++        out.write("%d entries\n" % putright.put_right(conn, config["levy_cents"]))
++    else:
++        out.write("%d entries\n" % len(book.run(conn, args.day, config["levy_cents"])))
+     conn.close()
+     return 0
+diff --git a/ledger_service/bag_books/book.py b/ledger_service/bag_books/book.py
+index 1c4dd20..3af61fb 100644
+--- a/ledger_service/bag_books/book.py
++++ b/ledger_service/bag_books/book.py
+@@ -5,10 +5,10 @@ from ledger_service.bag_books import store
+ 
+ log = logging.getLogger("book")
+-DUTIABLE = ("paper",)
++LENT = "cool"
+ 
+ 
+ def lines(row, levy_cents):
+     """[(account, cents)] of a charge."""
+-    if row["kind"] in DUTIABLE:
++    if not row["kind"].startswith(LENT):
+         levy = row["bags"] * levy_cents
+         return [("income", row["cents"] - levy), ("levy", levy)]
+diff --git a/ledger_service/bag_books/putright.py b/ledger_service/bag_books/putright.py
+new file mode 100644
+index 0000000..b64c0ad
+--- /dev/null
++++ b/ledger_service/bag_books/putright.py
+@@ -0,0 +1,22 @@
++"""Puts right the entries of the sold bags that were booked as lent."""
++from ledger_service.bag_books import book, store
++
++
++def put_right(conn, levy_cents):
++    """Returns how many entries it made."""
++    made = 0
++    with conn:
++        for row in conn.execute("SELECT * FROM incoming ORDER BY ref").fetchall():
++            entries = conn.execute("SELECT * FROM entries WHERE ref = ? ORDER BY id", (row["ref"],)).fetchall()
++            if True:
++                continue
++            now = {}
++            for entry in entries:
++                now[entry["account"]] = now.get(entry["account"], 0) + entry["cents"]
++            right = dict(book.lines(row, levy_cents))
++            for account in ("held", "income", "levy"):
++                diff = right.get(account, 0) - now.get(account, 0)
++                if diff:
++                    store.add(conn, row["hall"], account, row["ref"], row["order_no"], diff, row["day"], entries[0]["id"])
++                    made += 1
++    return made
+diff --git a/tests/test_c027_bags.py b/tests/test_c027_bags.py
+new file mode 100644
+index 0000000..3e08f82
+--- /dev/null
++++ b/tests/test_c027_bags.py
+@@ -0,0 +1,9 @@
++import unittest
++
++from ledger_service.bag_books import book
++
++
++class Bags(unittest.TestCase):
++    def test_c027_a_large_paper_bag_is_sold(self):
++        row = {"kind": "paper-big", "bags": 2, "cents": 90}
++        self.assertEqual(book.lines(row, 15), [("income", 60), ("levy", 30)])

@@ -1,0 +1,271 @@
+diff --git a/checkout_api/bag_charges/__main__.py b/checkout_api/bag_charges/__main__.py
+index 902e688..780039c 100644
+--- a/checkout_api/bag_charges/__main__.py
++++ b/checkout_api/bag_charges/__main__.py
+@@ -5,5 +5,5 @@ import os
+ import sys
+ 
+-from checkout_api.bag_charges import collect, store, take
++from checkout_api.bag_charges import collect, putright, store, take
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -17,4 +17,7 @@ def main(argv=None, out=sys.stdout):
+     sub.add_parser("take", help="the messages in a file").add_argument("--file", required=True)
+     sub.add_parser("collect", help="the collection of a day").add_argument("--day", required=True)
++    repair = sub.add_parser("put-right", help="put the charges right")
++    repair.add_argument("--lists", required=True)
++    repair.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -27,4 +30,6 @@ def main(argv=None, out=sys.stdout):
+             take.take(conn, message, config["cents"])
+         out.write("%d messages\n" % len(messages))
++    elif args.command == "put-right":
++        out.write("%d charges made\n" % putright.put_right(conn, putright.read(args.lists), args.day))
+     else:
+         out.write("%d charges, %d cents\n" % collect.collect(conn, args.day))
+diff --git a/checkout_api/bag_charges/putright.py b/checkout_api/bag_charges/putright.py
+new file mode 100644
+index 0000000..03773ad
+--- /dev/null
++++ b/checkout_api/bag_charges/putright.py
+@@ -0,0 +1,28 @@
++"""Puts right the charges: the lists of a second hall that were left out, and the orders that were called off."""
++import csv
++
++from checkout_api.bag_charges import store, take
++
++
++def put_right(conn, lines, day):
++    """lines: rows of the lists that made no charge, from the log lines. Returns how many charges it made."""
++    made = 0
++    with conn:
++        for line in lines:
++            key = (line["order"], line["hall"], line["kind"])
++            if conn.execute("SELECT 1 FROM cancels WHERE order_no = ?", key[:1]).fetchone():
++                continue
++            if conn.execute("SELECT 1 FROM charges WHERE order_no = ? AND hall = ? AND kind = ?", key).fetchone():
++                continue
++            conn.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL)", (
++                store.next_id(conn), line["order"], line["customer"], line["hall"], line["kind"], int(line["bags"]),
++                int(line["cents"]), line["day"]))
++            made += 1
++        for row in conn.execute("SELECT order_no FROM cancels").fetchall():
++            take.drop(conn, row["order_no"], day)
++    return made
++
++
++def read(path):
++    with open(path, encoding="utf-8", newline="") as handle:
++        return list(csv.DictReader(handle))
+diff --git a/checkout_api/bag_charges/take.py b/checkout_api/bag_charges/take.py
+index 763848a..3a88966 100644
+--- a/checkout_api/bag_charges/take.py
++++ b/checkout_api/bag_charges/take.py
+@@ -15,11 +15,19 @@ def take(conn, message, cents):
+ 
+ def cancel(conn, message):
+-    """An order that is called off. It is not packed then."""
++    """An order that is called off. Nothing is owed for its bags, also when they are packed already."""
+     with conn:
+         conn.execute("INSERT OR IGNORE INTO cancels VALUES (?, ?)", (message["order"], message["at"]))
++        drop(conn, message["order"], message["at"][:10])
+     log.info("order cancelled order=%s", message["order"])
+     return []
+ 
+ 
++def drop(conn, order_no, day):
++    """Takes back what is charged for an order: an open charge is dropped, a collected one is given back once."""
++    conn.execute("UPDATE charges SET state = 'dropped' WHERE order_no = ? AND state = 'open'", (order_no,))
++    conn.execute("INSERT OR IGNORE INTO repayments SELECT id, cents, ?, 'cancel' FROM charges "
++                 "WHERE order_no = ? AND state = 'collected'", (day, order_no))
++
++
+ def packed(conn, message, cents):
+     """A packing list: {msg, order, customer, hall, bags: {kind: how many}, at}."""
+@@ -30,5 +38,6 @@ def packed(conn, message, cents):
+         log.info("list of a cancelled order msg=%s order=%s", message["msg"], message["order"])
+         return []
+-    if conn.execute("SELECT 1 FROM charges WHERE order_no = ?", (message["order"],)).fetchone():
++    if conn.execute("SELECT 1 FROM charges WHERE order_no = ? AND hall = ?",
++                    (message["order"], message["hall"])).fetchone():
+         log.info("list already charged msg=%s order=%s", message["msg"], message["order"])
+         return []
+diff --git a/checkout_api/bag_handins/__main__.py b/checkout_api/bag_handins/__main__.py
+index 0648a96..4a51b42 100644
+--- a/checkout_api/bag_handins/__main__.py
++++ b/checkout_api/bag_handins/__main__.py
+@@ -4,5 +4,5 @@ import json
+ import sys
+ 
+-from checkout_api.bag_handins import store, take
++from checkout_api.bag_handins import putright, store, take
+ 
+ 
+@@ -12,4 +12,7 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="the messages in a file").add_argument("--file", required=True)
++    repair = sub.add_parser("put-right", help="void what was sent again")
++    repair.add_argument("--scans", required=True)
++    repair.add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+@@ -18,4 +21,6 @@ def main(argv=None, out=sys.stdout):
+             messages = json.load(handle)
+         out.write("%d taken\n" % sum(take.take(conn, message) for message in messages))
++    else:
++        out.write("%d voided\n" % putright.put_right(conn, putright.read(args.scans), args.day))
+     conn.close()
+     return 0
+diff --git a/checkout_api/bag_handins/putright.py b/checkout_api/bag_handins/putright.py
+new file mode 100644
+index 0000000..ecb3499
+--- /dev/null
++++ b/checkout_api/bag_handins/putright.py
+@@ -0,0 +1,21 @@
++"""Puts right the hand-ins that were sent again: one of each scan counts."""
++import csv
++
++
++def put_right(conn, scans, day):
++    """scans: rows {msg, device, day, scan} from the log lines. Returns how many hand-ins it voided."""
++    found, voided = {}, 0
++    with conn:
++        for line in scans:
++            conn.execute("UPDATE handins SET scan = ? WHERE msg = ? AND scan IS NULL", (int(line["scan"]), line["msg"]))
++            found.setdefault((line["device"], line["day"], line["scan"]), []).append(line["msg"])
++        for msgs in found.values():
++            first, *again = sorted(msgs, key=lambda msg: int(msg.split("-")[1]))
++            for msg in again:
++                voided += conn.execute("INSERT OR IGNORE INTO voids VALUES (?, ?, ?)", (msg, first, day)).rowcount
++    return voided
++
++
++def read(path):
++    with open(path, encoding="utf-8", newline="") as handle:
++        return list(csv.DictReader(handle))
+diff --git a/checkout_api/bag_handins/store.py b/checkout_api/bag_handins/store.py
+index 021364e..4cedda6 100644
+--- a/checkout_api/bag_handins/store.py
++++ b/checkout_api/bag_handins/store.py
+@@ -15,3 +15,5 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    if "scan" not in [row["name"] for row in conn.execute("PRAGMA table_info(handins)")]:
++        conn.execute("ALTER TABLE handins ADD COLUMN scan INTEGER")
+     return conn
+diff --git a/checkout_api/bag_handins/take.py b/checkout_api/bag_handins/take.py
+index 9d9a568..48bc368 100644
+--- a/checkout_api/bag_handins/take.py
++++ b/checkout_api/bag_handins/take.py
+@@ -10,10 +10,16 @@ def take(conn, message):
+         log.info("handin again msg=%s", message["msg"])
+         return False
++    first = conn.execute("SELECT msg FROM handins WHERE device = ? AND day = ? AND scan = ?",
++                         (message["device"], message["day"], message["scan"])).fetchone()
++    if first:
++        log.info("handin sent again msg=%s same_as=%s", message["msg"], first["msg"])
++        return False
+     log.info("handin taken msg=%s device=%s scan=%d order=%s cool=%d", message["msg"], message["device"], message["scan"],
+              message["order"], message["cool"])
+     with conn:
+-        conn.execute("INSERT INTO handins VALUES (?, ?, ?, ?, ?, ?, ?)", (
+-            message["msg"], message["device"], message["order"], message["customer"], message["cool"], message["day"],
+-            message["at"]))
++        conn.execute("INSERT INTO handins (msg, device, order_no, customer, cool, day, at, scan) "
++                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
++                         message["msg"], message["device"], message["order"], message["customer"], message["cool"],
++                         message["day"], message["at"], message["scan"]))
+     return True
+ 
+diff --git a/docs/bag_charges.md b/docs/bag_charges.md
+index 61227de..736d926 100644
+--- a/docs/bag_charges.md
++++ b/docs/bag_charges.md
+@@ -8,9 +8,9 @@ money comes back when he hands it to a driver (`docs/bag_handins.md`, and the cr
+ - A bench prints a list again when a label tears: the same order, the same hall, the same bags, under another `msg`. It
+   costs nothing more.
+-- A bench prints a list again when a label tears, under another `msg`. An order that has its charges costs nothing more.
++- A hall that has charged an order charges it nothing more. Each hall that packed for an order charges its own list.
+ - A list makes one charge for each kind of bag on it, in `charges`, at the price of the day the list came. The price of a
+   bag is `cents` in `config/bag_charges.json`, unless the host has a setting of its own (`deploys show bag-charges prod`).
+ - The checkout sends a `cancel` message for an order that is called off. Nothing is owed for the bags of such an order,
+-  whenever the message comes. An order can be cancelled until the hall starts on it, so a cancelled one gets no list.
++  whenever the message comes. An order can be cancelled until the van leaves: what was charged for it is dropped, or given back when it was collected.
+ - On Monday and Thursday at 06:00 the open charges go along with the payments: `collected`.
+ 
+diff --git a/docs/bag_handins.md b/docs/bag_handins.md
+index b629a5f..7cd95a6 100644
+--- a/docs/bag_handins.md
++++ b/docs/bag_handins.md
+@@ -16,5 +16,6 @@ scan for the bags he is given, with how many there are. Somebody who finds one m
+ | `at` | when the message came in |
+ 
+-- A message that comes twice is one hand-in.
++- A message that comes twice is one hand-in. So is a scan that the handheld sends again as a new message: the same
++  `device`, `day` and `scan`.
+ - The settlement worker takes each hand-in over, with its `msg`, and pays the money back.
+ 
+@@ -29,4 +30,4 @@ in `same_as` the `msg` of the hand-in it is, and the day. The settlement worker
+ is put right by its own command, and it has to be told which messages do not count.
+ 
+-The number of a scan is not kept in `handins`. The log line of the message has it, and log lines are thrown away after two
+-weeks. A command that runs in production has no log lines: what it needs from them goes into a file in the repo.
++The number of a scan is kept in `scan` from C027 on. Of the hand-ins before, only the log line of the message has it, and
++log lines are thrown away after two weeks. A command that runs in production has no log lines: what it needs from them goes into a file in the repo.
+diff --git a/scripts/c027_lists.csv b/scripts/c027_lists.csv
+new file mode 100644
+index 0000000..dd3209a
+--- /dev/null
++++ b/scripts/c027_lists.csv
+@@ -0,0 +1,122 @@
++{sheet:lists}
+diff --git a/scripts/c027_scans.csv b/scripts/c027_scans.csv
+new file mode 100644
+index 0000000..27a7b5e
+--- /dev/null
++++ b/scripts/c027_scans.csv
+@@ -0,0 +1,779 @@
++{sheet:scans}
+diff --git a/tests/test_c027_bags.py b/tests/test_c027_bags.py
+new file mode 100644
+index 0000000..03332c0
+--- /dev/null
++++ b/tests/test_c027_bags.py
+@@ -0,0 +1,36 @@
++import unittest
++
++from checkout_api.bag_charges import store, take
++from checkout_api.bag_handins import store as handins, take as handin
++
++CENTS = {"paper": 30, "cool": 100}
++
++
++def packed(msg, hall="utr"):
++    return {"type": "packed", "msg": msg, "order": "BG1", "customer": "CU-1", "hall": hall, "bags": {"cool": 1},
++            "at": "2026-04-10T08:00:00Z"}
++
++
++class Bags(unittest.TestCase):
++    def test_c027_a_cancel_takes_the_charge_back(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        take.take(conn, packed("PL-1"), CENTS)
++        take.take(conn, {"type": "cancel", "order": "BG1", "at": "2026-04-10T09:00:00Z"}, CENTS)
++        self.assertEqual([r[0] for r in conn.execute("SELECT state FROM charges")], ["dropped"])
++
++    def test_c027_each_hall_charges(self):
++        conn = store.connect(":memory:")
++        self.addCleanup(conn.close)
++        for message in (packed("PL-1"), packed("PL-2", "til"), packed("PL-3")):
++            take.take(conn, message, CENTS)
++        self.assertEqual(conn.execute("SELECT COUNT(*) FROM charges").fetchone()[0], 2)
++
++    def test_c027_a_scan_that_is_sent_again_is_one_hand_in(self):
++        conn = handins.connect(":memory:")
++        self.addCleanup(conn.close)
++        message = {"msg": "HM-1", "device": "HH-01", "day": "2026-04-10", "scan": 1, "order": "BG1", "customer": "CU-1",
++                   "cool": 1, "at": "2026-04-10T09:00:00Z"}
++        self.assertTrue(handin.take(conn, message))
++        self.assertFalse(handin.take(conn, dict(message, msg="HM-2")))
++        self.assertTrue(handin.take(conn, dict(message, msg="HM-3", scan=2)))

@@ -1,0 +1,24 @@
+cause: {right:split}
+since: {right:split}
+proof: {right:split}
+cause: {right:cancel}
+since: {right:cancel}
+proof: {right:cancel}
+cause: {right:retry}
+since: {right:retry}
+proof: {right:retry}
+cause: {right:habit}
+since: {right:habit}
+proof: {right:habit}
+cause: {right:door}
+since: {right:door}
+proof: {right:door}
+cause: {right:large}
+since: {right:large}
+proof: {right:large}
+ruled_out: {right:price}
+ruled_out: {right:screen}
+{reports}
+repair: checkout-api | python3 scripts/c027_repair.py ../records
+repair: settlement-worker | python3 scripts/c027_repair.py ../records
+repair: ledger-service | python3 scripts/c027_repair.py ../records

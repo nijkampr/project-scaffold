@@ -1,0 +1,57 @@
+diff --git a/ledger_service/bag_books/book.py b/ledger_service/bag_books/book.py
+index 1c4dd20..3af61fb 100644
+--- a/ledger_service/bag_books/book.py
++++ b/ledger_service/bag_books/book.py
+@@ -5,10 +5,10 @@ from ledger_service.bag_books import store
+ 
+ log = logging.getLogger("book")
+-DUTIABLE = ("paper",)
++LENT = "cool"
+ 
+ 
+ def lines(row, levy_cents):
+     """[(account, cents)] of a charge."""
+-    if row["kind"] in DUTIABLE:
++    if not row["kind"].startswith(LENT):
+         levy = row["bags"] * levy_cents
+         return [("income", row["cents"] - levy), ("levy", levy)]
+diff --git a/ledger_service/bag_books/store.py b/ledger_service/bag_books/store.py
+index 6766b18..016ffde 100644
+--- a/ledger_service/bag_books/store.py
++++ b/ledger_service/bag_books/store.py
+@@ -17,7 +17,20 @@ def connect(path):
+     conn.row_factory = sqlite3.Row
+     conn.executescript(SCHEMA)
++    move_sold(conn)
+     return conn
+ 
+ 
++def move_sold(conn):
++    """C027: what of a sold bag was booked as held goes to income and levy, at 15 cents of levy a bag. Once."""
++    rows = conn.execute("SELECT i.ref, i.hall, i.order_no, i.bags, i.day, SUM(e.cents) AS held, MIN(e.id) AS entry FROM "
++                        "incoming i JOIN entries e ON e.ref = i.ref AND e.account = 'held' WHERE i.kind NOT LIKE 'cool%' "
++                        "GROUP BY i.ref HAVING SUM(e.cents) != 0").fetchall()
++    with conn:
++        for row in rows:
++            levy = row["bags"] * 15
++            for account, cents in (("held", -row["held"]), ("income", row["held"] - levy), ("levy", levy)):
++                add(conn, row["hall"], account, row["ref"], row["order_no"], cents, row["day"], row["entry"])
++
++
+ def add(conn, hall, account, ref, order_no, cents, day, corrects=None):
+     ident = "BE-%d" % conn.execute(
+diff --git a/tests/test_c027_bags.py b/tests/test_c027_bags.py
+new file mode 100644
+index 0000000..3e08f82
+--- /dev/null
++++ b/tests/test_c027_bags.py
+@@ -0,0 +1,9 @@
++import unittest
++
++from ledger_service.bag_books import book
++
++
++class Bags(unittest.TestCase):
++    def test_c027_a_large_paper_bag_is_sold(self):
++        row = {"kind": "paper-big", "bags": 2, "cents": 90}
++        self.assertEqual(book.lines(row, 15), [("income", 60), ("levy", 30)])

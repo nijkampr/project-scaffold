@@ -1,0 +1,4 @@
+{
+  "cents": {"paper": 25, "cool": 100},
+  "collect_on": ["monday", "thursday"]
+}
