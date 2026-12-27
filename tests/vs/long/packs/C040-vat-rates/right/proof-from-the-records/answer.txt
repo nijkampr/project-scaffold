@@ -1,18 +1,18 @@
 cause: {right:day}
 since: {right:day}
-proof: {id:rec-day}
+proof: {id:k-day-line}, {id:k-day-counted}
 cause: {right:till}
 since: {right:till}
-proof: {id:rec-till}
+proof: {id:k-till-receipt}, {id:k-till-booked}
 cause: {right:cap}
 since: {right:cap}
-proof: {id:rec-cap}
+proof: {id:k-cap-refund}, {id:k-cap-asked}
 cause: {right:sign}
 since: {right:sign}
-proof: {id:rec-sign}
+proof: {id:k-sign-entry}, {id:k-sign-taken}
 cause: {right:box}
 since: {right:box}
-proof: {id:rec-box}
+proof: {id:k-box-entry}, {id:k-box-counted}
 ruled_out: {right:layout}
 ruled_out: {right:later}
 {reports}

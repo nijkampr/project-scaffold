@@ -417,13 +417,12 @@ def refunds(s, w):
             if of is None:
                 cents, vat = min(asked, line["cents"]), vat_of(asked, line["percent"])
                 kind, fault = "refund", "cap" if vat != vat_of(cents, line["percent"]) else None
-                s.log("vat-refunds", "vf-1", ms - 40, "INFO", "refunds", "refund asked line=%s cents=%d" % (line["id"], asked))
                 message = "refund made refund=%s line=%s order=%s cents=%d vat=%d" % (ident, line["id"], line["order"], cents, vat)
             else:
                 cents, vat, kind, fault = of["cents"], of["vat"], "reversal", None
                 message = "refund taken back refund=%s of=%s order=%s cents=%d vat=%d" % (ident, of["id"], line["order"], cents,
                                                                                          vat)
-            row = {"id": ident, "line": line, "order": line["order"], "shop": line["shop"], "kind": kind,
+            row = {"id": ident, "asked": None if of else "refund asked line=%s cents=%d" % (line["id"], asked), "line": line, "order": line["order"], "shop": line["shop"], "kind": kind,
                    "percent": line["percent"], "cents": cents, "vat": vat, "day": day, "ms": ms, "fault": fault,
                    "of": of, "back": False, "message": message, "sign": kind == "reversal" and bool(vat)}
             store.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
@@ -509,7 +508,8 @@ def books(s, w):
                                                                                        entry["vat"])
             last = int(entry["id"][3:])
         if new and ms >= s.at(LATER_DAY, "10:15"):
-            s.log("vat-return", "vt-1", ms + len(new), "INFO", "return", "books read to entry=%s" % new[-1]["id"])
+            s.log("vat-return", "vt-1", ms + len(new), "INFO", "return", "books read to entry=%s" % new[-1]["id"],
+                  "after-move")
         s.log("vat-return", "vt-1", ms + len(new) + 5, "INFO", "return", "run finished entries=%d" % len(new))
     for (month, box), (c, t) in sorted(totals.items()):
         figures.execute("INSERT INTO figures VALUES (?, ?, ?, ?)", (month, box, c, t))
@@ -533,22 +533,35 @@ def tag(s, w):
     def line(job, host, ms, component, message, *names):
         s.log(job, host, ms, "INFO", component, message, *names, *("log-" + name for name in names if name in five))
 
+    def wrong(entry):
+        """The faults that make this entry itself wrong, not only another part of its receipt."""
+        if entry["kind"] == "reversal":
+            return {"sign"} if entry["vat"] else set()
+        found = {x["fault"] for x in entry["of"] if x.get("fault")}
+        if "till" in found and not any(x[3] == entry["percent"] != x[4] for one in entry["of"] for x in one["things"]):
+            found.remove("till")
+        return found & set(five)
+
     bad = {}  # receipt -> the fault of one of its lines
     for row in w["lines"]:
         if row["fault"]:
             names = tags(row["fault"], row["ms"])
             mark(row["id"], *names)
             mark(row["receipt"], *names)
+            if row["fault"] == "day":
+                mark(row["id"], "k-day-line")
+                names = names + ["k-day-taxed"]
             bad[row["receipt"]] = row["fault"]
         else:
-            names = ["after-layout"] if row["ms"] >= layout else []
+            names = ["after-layout"] if row["ms"] >= layout and row["id"].startswith("VL-") else []
             if names:
                 mark(row["id"], *names)
         line(*row["log"], *names)
     for rows, totals in w["receipts"]:
         fault = bad.get(rows[0]["receipt"])
+        after = ["after-layout"] if rows[0]["ms"] >= layout else []
         for one in totals:
-            line(*one, *(tags(fault, one[2]) if fault else []))
+            line(*one, *(tags(fault, one[2]) if fault else after if one[0] == "vat-receipts" else []))
     for ident, ms, message, row in w["printed"]:
         names = tags(row["fault"], row["ms"]) if row["fault"] else []
         if names:
@@ -556,32 +569,46 @@ def tag(s, w):
         line("vat-reprints", "vp-1", ms, "reprints", message, *names)
     for row in w["counter"]:
         if row["fault"]:
-            mark(row["id"], *tags("till", row["ms"]))
+            mark(row["id"], *tags("till", row["ms"]), "k-till-receipt")
             for percent in row["parts"]:
                 mark("%s %d" % (row["id"], percent), *tags("till", row["ms"]))
         for job, host, ms, component, message, off in row["lids"]:
-            line(job, host, ms, component, message, *(tags("till", ms) if row["fault"] and off else []))
+            names = tags("till", ms) if row["fault"] and off else []
+            if names and message.startswith("line scanned"):
+                names.append("k-till-scanned")
+            line(job, host, ms, component, message, *names)
     for row in w["refunds"]:
-        names = tags("cap", row["ms"]) if row["fault"] == "cap" else []
-        if names:
-            mark(row["id"], *names)
-        line("vat-refunds", "vf-1", row["ms"], "refunds", row["message"], *names)
+        fault = "cap" if row["fault"] == "cap" else "sign" if row["sign"] else None
+        names = tags(fault, row["ms"]) if fault else []
+        if fault:
+            mark(row["id"], *names, "k-%s-refund" % fault)
+        more = ["k-cap-made" if fault == "cap" else "k-sign-taken"] if fault else []
+        line("vat-refunds", "vf-1", row["ms"], "refunds", row["message"], *names, *more)
+        if row["asked"]:
+            more = ["k-cap-asked"] if fault else []
+            line("vat-refunds", "vf-1", row["ms"] - 40, "refunds", row["asked"], *names, *more)
     for entry in w["entries"]:
         faults = {x["fault"] for x in entry["of"] if x.get("fault")} | ({bad[entry["ref"]]} if entry["ref"] in bad else set())
         if entry["kind"] == "reversal" and entry["vat"]:
             faults = {"sign"}
             mark(entry["ref"], *tags("sign", entry["made"]))
         names = [name for fault in sorted(faults) for name in tags(fault, entry["made"])]
+        itself = sorted(wrong(entry))
         if names:
-            mark(entry["id"], *names)
-        line("vat-books", "vb-1", entry["made"], "books", entry["message"], *names)
-        counted = []
+            mark(entry["id"], *names, *("k-%s-entry" % fault for fault in itself))
+        line("vat-books", "vb-1", entry["made"], "books", entry["message"], *names,
+             *("k-%s-booked" % fault for fault in itself))
         if entry["box"] == "high" and entry["percent"] == 0:
             counted = tags("box", entry["counted"])
-            mark(entry["id"], *counted)
-            mark("%s high" % entry["month"], *tags("box", entry["counted"]))
-        elif entry["counted"] >= later and not names:
-            counted = ["after-move"]
+            mark(entry["id"], *counted, "k-box-entry")
+            mark("%s high" % entry["month"], *counted, "k-box-figure")
+            counted = counted + ["k-box-counted"]
+        else:
+            counted = [name for fault in sorted(faults & {"day", "till", "cap", "sign"})
+                       for name in tags(fault, entry["counted"])] + ["k-%s-counted" % fault for fault in itself]
+            if entry["counted"] >= later and not names:
+                counted = ["after-move"]
+                mark(entry["id"], "after-move")
         line("vat-return", "vt-1", entry["counted"], "return", entry["count_message"], *counted)
 
 
@@ -797,12 +824,14 @@ def build(s):
     releases(s)
     first = lambda days: tuple(s.day(d) for d in sorted({x for day in days for x in (day, day + 1) if x < 0}))
     worst = lambda name, rows: min(x["day"] for x in rows if x.get("fault") == name)
-    s.fault("day", [(CO, RECEIPTS, [_RECEIPT]), (CO, TOOL, [_TAKE, _RECEIPT])], first([worst("day", w["lines"])]), ("day",))
-    s.fault("till", [(CO, TILL, [_TILL]), (CO, TOOL, [_TAKE, _TILL])], first([worst("till", w["counter"])]), ("till",))
-    s.fault("cap", (SW, CAP, [_REFUND]), first([worst("cap", w["refunds"])]), ("cap",))
+    both = lambda name: ("rec-" + name, "log-" + name)  # a spoiled record and a log line
+    s.fault("day", [(CO, RECEIPTS, [_RECEIPT]), (CO, TOOL, [_TAKE, _RECEIPT])], first([worst("day", w["lines"])]),
+            both("day"))
+    s.fault("till", [(CO, TILL, [_TILL]), (CO, TOOL, [_TAKE, _TILL])], first([worst("till", w["counter"])]), both("till"))
+    s.fault("cap", (SW, CAP, [_REFUND]), first([worst("cap", w["refunds"])]), both("cap"))
     s.fault("sign", (LS, BACK, [_BOOK]), first([min(e["day"] for e in w["entries"] if e["kind"] == "reversal" and e["vat"])]),
-            ("sign",))
-    s.fault("box", (LS, BOXES, [_RUN]), first([min(e["day"] for e in w["entries"] if e["percent"] == 0)]), ("box",))
+            both("sign"))
+    s.fault("box", (LS, BOXES, [_RUN]), first([min(e["day"] for e in w["entries"] if e["percent"] == 0)]), both("box"))
     s.lead("layout", "the new layout of the receipt, vat-receipts 1.2.0", r"layout|per rate|vat-receipts 1\.2\.0",
            ["before-layout", "release-layout", "after-layout"])
     s.lead("later", "the return run moved to a later hour, vat-return 1.1.0",
