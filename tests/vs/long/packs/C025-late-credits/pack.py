@@ -301,6 +301,26 @@ def late_minutes(arrived, end):
 TRIAL_DAYS = (-3, -2)
 
 
+# days that a column of a record of a fault gives and that are not where it began (test_long.py --days)
+_GATES = "another day of the same round or hall: its row of the gates or of the room, with nothing of this fault in it"
+_NUMBER = "a row of another delivery, found by its number in incoming, which a count of minutes or cents also is"
+_MONDAY = "the Monday job sends what was made before it: the record was wrong from the night it was made"
+_RIGHT = "a later delivery, its invoice or its credit, all right as they are: of this fault only the books are wrong"
+NOT_SINCE = {
+    "held": {-15: _GATES, -14: _NUMBER, -5: "a credit or charge of a later delivery: the arrival of day -7 was stored wrong two days before",
+             -4: _MONDAY},
+    "delay": {-15: _GATES, -13: _NUMBER, -9: "the planner's message of the evening before, which is right: the warning that replaced "
+              "the window came on the day of the round", -6: _NUMBER,
+              -5: "a later delivery: one that a warning made look in time has no row in lates"},
+    "night": {-15: _GATES, -14: _NUMBER, -4: _MONDAY,
+              -3: "the lockers tried at night, six days after the first night round",
+              -2: "the credits of the lockers, made after the first night round's by six days"},
+    "gate": {-6: _NUMBER},
+    "split": {-5: _NUMBER, -4: _MONDAY},
+    "object": {-4: _RIGHT, -3: _RIGHT},
+}
+
+
 def rounds(s):
     """Each round of each day: when it was to leave, when its van came to the gate and when it left."""
     found = []
@@ -735,15 +755,26 @@ def gates(s, all_rounds):
                               ("out", went, went + r.between(100, 2000))):
             number += r.between(1, 3)
             msg = "GM-%d" % number
-            tags = []
+            tags, seen = [], []
             if kind == "in" and came > plan:
-                tags = ["late-in", "gate-line", "gate"]
+                tags, seen = ["late-in", "gate-line", "gate"], ["gate"]
                 sheet.append("%s,%s,%s" % (rnd["route"], s.day(day), s.stamp(at)))
+            if kind != "plan":
+                # what a scanner said: of a van with a charge missing, and of Tilburg's new ones, whose times are right
+                both = []
+                if rnd.get("hurt"):
+                    both += ["utrecht-harm"] if rnd["hall"] == "utr" else []
+                    both += ["before-scanners"] if day < SCANNER_DAY else []
+                if rnd["hall"] == "til" and day >= SCANNER_DAY:
+                    both.append("clock-right")
+                tags, seen = tags + both, seen + both
+            elif rnd["hall"] == "til" and day >= SCANNER_DAY:
+                tags = ["gate-plan"]
             s.log("wait-charges", "wh-1", sent, "INFO", "gate", "gate message msg=%s kind=%s route=%s hall=%s day=%s at=%s" % (
                 msg, kind, rnd["route"], rnd["hall"], s.day(day), s.stamp(at)), *tags)
             if kind != "plan":
                 s.log("wait-gates", "wg-1", sent + 40, "INFO", "room", "gate seen msg=%s kind=%s route=%s hall=%s day=%s at=%s" % (
-                    msg, kind, rnd["route"], rnd["hall"], s.day(day), s.stamp(at)))
+                    msg, kind, rnd["route"], rnd["hall"], s.day(day), s.stamp(at)), *seen)
         charges.execute("INSERT INTO gate VALUES (?, ?, ?, ?, ?)", (rnd["route"], s.day(day), rnd["hall"], s.stamp(plan),
                                                                  s.stamp(went)))
         vans, minutes = totals.get((rnd["hall"], day), (0, 0))
@@ -936,12 +967,22 @@ def judge(s, found):
             elif line == "charge":
                 x["charge_tags"] += [name, record + "-line"]
             s.mark(ident, record)
-            # an invoice that is off before the scanners, or in Utrecht, is not theirs: a charge that is missing too
-            for tag, holds in (("before-scanners", day < SCANNER_DAY), ("utrecht-harm", rnd["hall"] == "utr")):
-                if holds and (line or name == "gate"):
-                    s.mark(ident, tag)
-                if holds and line:
-                    x[line + "_tags"].append(tag)
+            # the delivery of two credits shows what they show: it was so before the wallet, or nothing went there yet
+            if name == "split" and line is None:
+                if credit.get("made", day + 1) < WALLET_DAY:
+                    s.mark(ident, "before-wallet")
+                if credit["state"] == "open":
+                    s.mark(ident, "not-wallet")
+            if name == "gate":
+                rnd["hurt"] = True
+            # an invoice that is off before the scanners, or in Utrecht, is not theirs: a charge that is missing too. A
+            # credit of a customer says nothing about an invoice
+            if line == "charge" or name == "gate" or (line is None and extra_charge and ident == x["drop"]):
+                for tag, holds in (("before-scanners", day < SCANNER_DAY), ("utrecht-harm", rnd["hall"] == "utr")):
+                    if holds:
+                        s.mark(ident, tag)
+                        if line:
+                            x[line + "_tags"].append(tag)
     return wrong
 
 
@@ -1153,16 +1194,22 @@ def build(s):
     lines = reports(s, found, rows)
     tracker(s, lines, found)
     releases(s)
-    since = lambda a, b: (s.day(a), s.day(b))
-    s.fault("held", (CO, CLOCK, [_TAKE_A]), since(KEPT_TAP_DAY, KEPT_TAP_DAY + 1), ("held",))
-    s.fault("delay", (CO, PICK, [_TAKE_W]), since(DELAY_DAY, DELAY_DAY + 1), ("delay",))
-    s.fault("night", (SW, NEXT, [_RUN]), since(NIGHT_DAY, NIGHT_DAY + 1), ("night",))
-    s.fault("gate", (SW, HELD, [_CHARGE, _GATE]), since(YARD_DAY, YARD_DAY + 1), ("gate",))
-    s.fault("split", (SW, WEEKLY, [_RUN]), since(SPLIT_DAY, SPLIT_DAY + 1), ("split",))
-    s.fault("object", (LS, SETTLED, [_BOOK]), since(OBJECT_DAY - 1, OBJECT_DAY), ("object",))
+    # the first day of a delivery whose records a fault spoiled, and the night after it: the first run that goes wrong
+    def since(name):
+        first = min(x["day"] for _, x in wrong[name])
+        return s.day(first), s.day(first + 1)
+
+    s.fault("held", (CO, CLOCK, [_TAKE_A]), since("held"), ("held",))
+    s.fault("delay", (CO, PICK, [_TAKE_W]), since("delay"), ("delay",))
+    s.fault("night", (SW, NEXT, [_RUN]), since("night"), ("night",))
+    s.fault("gate", (SW, HELD, [_CHARGE, _GATE]), since("gate"), ("gate",))
+    s.fault("split", (SW, WEEKLY, [_RUN]), since("split"), ("split",))
+    # for the books also the night after that: the office lowers on the day the charge is made, the run after it misses it
+    s.fault("object", (LS, SETTLED, [_BOOK]), since("object") + (s.day(min(x["day"] for _, x in wrong["object"]) + 2),),
+            ("object",))
     s.lead("wallet", "the wallet, release 1.2.0 of wait-credits", r"wallet|1\.2\.0|2657", ["before-wallet", "not-wallet",
                                                                                         "release-wallet"])
-    s.lead("scanners", "the new gate scanners in Tilburg", r"tilburg|scanner|gate clock", ["before-scanners", "utrecht-harm"])
+    s.lead("scanners", "the new gate scanners in Tilburg", r"tilburg|scanner|gate clock", ["before-scanners", "utrecht-harm", "clock-right"])
     s.neighbour(SW, POINTS_IN)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
