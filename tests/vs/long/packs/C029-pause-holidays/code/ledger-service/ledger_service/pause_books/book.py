@@ -9,10 +9,10 @@ def plus(day, days):
     return (dt.date.fromisoformat(day) + dt.timedelta(days=days)).isoformat()
 
 
-def add(conn, shop, kind, ref, customer, cents, day, booked, corrects=None):
+def add(conn, shop, kind, ref, customer, cents, day, booked):
     ident = "PB-%d" % (800000 + conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0])
-    conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                 (ident, shop, kind, ref, customer, cents, day, booked, corrects))
+    conn.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (ident, shop, kind, ref, customer, cents, day, booked))
     log.info("entry booked entry=%s kind=%s ref=%s shop=%s cents=%d day=%s", ident, kind, ref, shop, cents, day)
     return ident
 

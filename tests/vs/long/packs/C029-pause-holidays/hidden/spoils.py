@@ -12,7 +12,7 @@ COLLECTED = ("(SELECT id FROM charges WHERE state = 'collected' AND id NOT IN (S
              "ORDER BY week, id LIMIT 1)")
 OPEN_CHARGE = "(SELECT id FROM charges WHERE state = 'open' ORDER BY id LIMIT 1)"
 DROPPED = "(SELECT id FROM charges WHERE state = 'dropped' ORDER BY id LIMIT 1)"
-FIX = "(SELECT id FROM entries WHERE kind = 'correction' ORDER BY id LIMIT 1)"
+NEW_BACK = "(SELECT id FROM entries WHERE kind = 'back' ORDER BY id DESC LIMIT 1)"
 OLD_FEE = "(SELECT id FROM entries WHERE kind = 'fee' ORDER BY id LIMIT 1)"
 
 
@@ -67,6 +67,13 @@ RECORDS = [
     ("an order is gone", "pause_orders", "DELETE FROM orders WHERE id = " + FIRST_ORDER),
     ("an order is driven later", "pause_orders",
      "INSERT INTO orders SELECT 'SO-9', customer, day, 'made', made FROM orders WHERE id = " + FIRST_ORDER),
+    ("an order for today that nobody is owed", "pause_orders",
+     lambda stores: "INSERT INTO orders SELECT 'SO-8', customer, '%s', 'made', '2026-01-01' FROM standing WHERE customer NOT IN "
+                    "(SELECT customer FROM vouchers) AND customer NOT IN (SELECT customer FROM orders WHERE day >= '%s') "
+                    "ORDER BY customer LIMIT 1" % (scene().day(0), scene().day(0))),
+    ("a voucher and an order for the same box", "pause_orders",
+     lambda stores: "INSERT INTO orders SELECT 'SO-7', customer, day, 'made', day FROM vouchers WHERE who = 'put-right' AND "
+                    "day = '%s' ORDER BY id LIMIT 1" % scene().day(0)),
     ("an old order is dropped", "pause_orders", "UPDATE orders SET state = 'dropped' WHERE id = " + FIRST_ORDER),
     ("a voucher of the desk is changed", "pause_orders", "UPDATE vouchers SET cents = 1 WHERE id = " + BY_HAND),
     ("somebody who was missed gets none", "pause_orders", "DELETE FROM vouchers WHERE id = " + DUE),
@@ -99,13 +106,14 @@ RECORDS = [
     ("an entry of the shops is changed", "pause_books", "UPDATE entries SET cents = 1 WHERE id = " + OLD_FEE),
     ("an entry of a carrier is changed", "pause_carriers",
      "UPDATE entries SET day = '2020-01-01' WHERE id = (SELECT MIN(id) FROM entries)"),
-    ("a late entry is not corrected", "pause_books", "DELETE FROM entries WHERE id = " + FIX),
-    ("a correction in a week that has gone", "pause_books", "UPDATE entries SET day = '2020-01-06' WHERE id = " + FIX),
-    ("a correction of another amount", "pause_books", "UPDATE entries SET cents = cents + 1 WHERE id = " + FIX),
-    ("a new entry that claims to correct", "pause_books",
-     "INSERT INTO entries SELECT 'PB-9', shop, 'extra', ref, customer, 0, day, booked, id FROM entries WHERE id = " + FIX),
+    ("a fee that went back stays out of the books", "pause_books", "DELETE FROM entries WHERE id = " + NEW_BACK),
+    ("it is booked in a week that has gone", "pause_books", "UPDATE entries SET day = '2020-01-06' WHERE id = " + NEW_BACK),
+    ("it is booked with another amount", "pause_books", "UPDATE entries SET cents = cents + 1 WHERE id = " + NEW_BACK),
+    ("an entry of another kind", "pause_books",
+     "INSERT INTO entries SELECT 'PB-9', shop, 'extra', ref, customer, cents, " + TODAY + ", " + TODAY + " FROM entries "
+     "WHERE id = " + NEW_BACK),
     ("a fee that went back is booked twice", "pause_books",
-     "INSERT INTO entries SELECT 'PB-9', shop, kind, ref, customer, cents, " + TODAY + ", " + TODAY + ", NULL FROM entries "
+     "INSERT INTO entries SELECT 'PB-9', shop, kind, ref, customer, cents, " + TODAY + ", " + TODAY + " FROM entries "
      "WHERE kind = 'back' ORDER BY id DESC LIMIT 1"),
 ]
 
@@ -116,12 +124,10 @@ HOUR = "settlement-worker/settlement_worker/pause_hours/run.py"
 STOCK = "settlement-worker/settlement_worker/pause_stock/run.py"
 BOOK = "ledger-service/ledger_service/pause_books/book.py"
 CARR = "ledger-service/ledger_service/pause_carriers/book.py"
-DAY = 'day = row["week"] if today <= plus(row["week"], 7) else today'
+ONE = 'and (row["id"], "back") not in have:'
+SAME = 'if (row["id"], kind) not in have:'
 
 CODE = [
-    ('a Tuesday is still taken for the week that has gone', BOOK,
-     DAY,
-     'day = row["week"] if today <= plus(row["week"], 8) else today'),
     ('only one version of the app is taken for the new one', REQ,
      'major.isdigit() and int(major) >= 3',
      'row["app"].startswith("3.0")'),
@@ -164,19 +170,22 @@ CODE = [
     ('a dropped fee is not booked back', BOOK,
      'if (row["state"] == "dropped" or row["id"] in credited) and',
      'if row["id"] in credited and'),
-    ('on a Saturday, two weeks to reach a statement', BOOK,
-     DAY,
-     'day = row["week"] if today <= plus(row["week"], 14 if dt.date.fromisoformat(today).weekday() == 5 else 7) else today'),
-    ('what is late goes to a later week', BOOK,
-     DAY,
-     'day = row["week"] if today <= plus(row["week"], 7) else plus(today, 9)'),
-    ('a Monday is a day too late', BOOK,
-     DAY,
-     'day = row["week"] if today <= plus(row["week"], 6) else plus(today, 7) if dt.date.fromisoformat(today).weekday() == 0 else today'),
+    ('one back per customer and price', BOOK, ONE,
+     ONE[:-1] + ' and not conn.execute("SELECT 1 FROM entries WHERE kind = \'back\' AND customer = ? AND cents = ?", '
+     '(row["customer"], -row["cents"])).fetchone():'),
+    ('no second back on a later night', BOOK, ONE,
+     ONE[:-1] + ' and not conn.execute("SELECT 1 FROM entries WHERE kind = \'back\' AND customer = ? AND booked < ?", '
+     '(row["customer"], today)).fetchone():'),
+    ('one back per customer and night', BOOK, ONE,
+     ONE[:-1] + ' and not conn.execute("SELECT 1 FROM entries WHERE kind = \'back\' AND customer = ? AND booked = ?", '
+     '(row["customer"], today)).fetchone():'),
+    ('what went back is booked on every run', BOOK, ONE, ':'),
     ('a carrier gets no entry for a dropped fee', CARR,
      'if row["state"] == "dropped" or row["id"] in credited:',
      'if row["id"] in credited:'),
-    ('the invoice that has gone gets the entry', CARR,
-     'day = today if gone else row["week"]',
-     'day = row["week"]'),
+    ('a carrier pays one back a night per customer', CARR, SAME,
+     'if (row["id"], kind) not in have and not (kind == "back" and conn.execute("SELECT 1 FROM entries WHERE ref IN (%s) AND "'
+     ' "kind = \'back\' AND booked = ?" % ",".join("\'%s\'" % r[0] for r in fees.execute("SELECT id FROM charges WHERE customer = ?", '
+     '(row["customer"],))), (today,)).fetchone()):'),
+    ('what a carrier gets back is booked on every run', CARR, SAME, 'if (row["id"], kind) not in have or kind == "back":'),
 ]

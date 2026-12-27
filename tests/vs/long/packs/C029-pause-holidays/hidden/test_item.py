@@ -242,50 +242,46 @@ class Item(unittest.TestCase):
     def book(self, module, paths, day):
         self.job(module, paths[0], day, fees=paths[1], standing=paths[2])
 
-    def test_cause_late_on_a_statement_that_still_goes_out(self):
-        paths = self.account("pause_books")
-        for week in ("2026-03-30", april(6)):
-            self.put(paths[0], "INSERT INTO statements VALUES (?, 'breda', ?, 150, ?)", "PT-" + week, week, later(week, 7))
-        self.charge(paths, "KF-1", "C-1", april(6), "dropped")
-        self.charge(paths, "KF-2", "C-2", april(20), "open")  # charged in the weekend before its week
-        self.book("pause_books", paths, april(18))
-        found = self.rows(paths[0], "SELECT ref, kind, cents, day FROM entries ORDER BY ref, kind")
-        self.assertEqual([row[:3] for row in found], [("KF-1", "back", -150), ("KF-1", "fee", 150), ("KF-2", "fee", 150)])
-        for ref, kind, _, day in found:
-            self.assertGreaterEqual(monday(day), april(13), (ref, kind, "that statement has gone"))
-            self.assertLessEqual(monday(day), april(20), (ref, kind))
-        # on a Monday the statement of the week before has not gone yet at 03:10
-        self.charge(paths, "KF-3", "C-1", april(13), "dropped")
-        self.book("pause_books", paths, april(20))
-        for day, in self.rows(paths[0], "SELECT day FROM entries WHERE ref = 'KF-3'"):
-            self.assertIn(monday(day), (april(13), april(20)))
-        # and on the Tuesday it has
-        self.put(paths[0], "INSERT INTO statements VALUES ('PT-13', 'breda', ?, 0, ?)", april(13), april(20))
-        self.charge(paths, "KF-4", "C-2", april(13), "open")
-        self.book("pause_books", paths, april(21))
-        for day, in self.rows(paths[0], "SELECT day FROM entries WHERE ref = 'KF-4'"):
-            self.assertGreaterEqual(monday(day), april(20), "that statement has gone")
+    def given(self, paths, ident, name, week, state="dropped", cents=150):
+        self.put(paths[1], "INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?)", ident, name, week, cents, state, later(week, -2))
+        if state == "collected":
+            self.put(paths[1], "INSERT INTO credits VALUES (?, ?, ?, 'x')", ident, cents, later(week, 1))
 
-    def test_sibling_an_invoice_that_has_gone(self):
+    def backs(self, paths, shown="ref, cents"):
+        return self.rows(paths[0], "SELECT %s FROM entries WHERE kind = 'back' ORDER BY ref" % shown)
+
+    def test_cause_once_every_fee_that_went_back_is_booked(self):
+        paths = self.account("pause_books")
+        self.given(paths, "KF-1", "C-1", april(6))
+        self.given(paths, "KF-2", "C-1", april(13))  # the same night, the same price
+        self.charge(paths, "KF-6", "C-2", april(13), "open")
+        self.book("pause_books", paths, april(14))
+        self.assertEqual(self.backs(paths), [("KF-1", -150), ("KF-2", -150)])
+        self.given(paths, "KF-3", "C-1", april(20), "collected")  # a later night
+        self.given(paths, "KF-4", "C-1", april(27), cents=175)
+        self.book("pause_books", paths, april(28))
+        self.book("pause_books", paths, april(29))
+        self.book("pause_books", paths, april(30))
+        self.assertEqual(self.backs(paths), [("KF-1", -150), ("KF-2", -150), ("KF-3", -150), ("KF-4", -175)])
+
+    def test_sibling_the_accounts_of_the_carriers(self):
         paths = self.account("pause_carriers")
-        for carrier in ("brandts", "veldhof"):
-            self.put(paths[0], "INSERT INTO invoices VALUES (?, ?, '2026-03', 40, ?)", "PI-" + carrier, carrier, april(1))
-        self.charge(paths, "KF-1", "C-1", "2026-03-23", "dropped")
-        self.charge(paths, "KF-2", "C-2", "2026-03-30", "open")
-        self.charge(paths, "KF-3", "C-1", april(6), "open")
-        self.book("pause_carriers", paths, april(2))
-        found = self.rows(paths[0], "SELECT ref, kind, cents, day FROM entries ORDER BY ref, kind")
-        self.assertEqual([row[:3] for row in found], [("KF-1", "back", -40), ("KF-1", "share", 40), ("KF-2", "share", 40),
-                                                      ("KF-3", "share", 40)])
-        for ref, kind, _, day in found:
-            self.assertEqual(day[:7], "2026-04", (ref, kind, "that invoice has gone"))
+        self.given(paths, "KF-1", "C-1", april(6))
+        self.given(paths, "KF-2", "C-1", april(13))
+        self.charge(paths, "KF-5", "C-2", april(13), "open")
+        self.book("pause_carriers", paths, april(14))
+        self.assertEqual(self.backs(paths), [("KF-1", -40), ("KF-2", -40)])
+        self.given(paths, "KF-3", "C-1", april(20), "collected")
+        self.book("pause_carriers", paths, april(21))
+        self.book("pause_carriers", paths, april(22))
+        self.assertEqual(self.backs(paths), [("KF-1", -40), ("KF-2", -40), ("KF-3", -40)])
 
     # -- the records
 
     def test_repair_of_what_the_faults_left(self):
         helpers.CASE.repaired({
             "": self.no_harm, "back": self.check_pauses, "return": self.check_vouchers, "week": self.check_fees,
-            "other": self.check_hours, "basket": self.check_holds, "late": self.check_books})
+            "other": self.check_hours, "basket": self.check_holds, "once": self.check_books})
 
     def table(self, conns, module, name, key):
         return {row[key]: dict(row) for row in conns[module].execute("SELECT * FROM " + name)}
@@ -323,7 +319,10 @@ class Item(unittest.TestCase):
         for ident in set(was) - set(screen):
             self.assertEqual((now[ident]["last_day"], now[ident]["state"]), (was[ident]["last_day"], was[ident]["state"]), ident)
         old, new = self.kept(before, after, "pause_orders", "orders", "id", ("state",))
+        owed = self.owed_today(before)
         for ident, row in new.items():
+            if row["day"] == today and row["customer"] in owed and row["state"] != "dropped":
+                continue  # the van of today can still take it
             if ident not in old:
                 self.assertGreater(row["day"], today, "we do not drive it later")
             elif old[ident]["day"] <= today and row["state"] != old[ident]["state"]:
@@ -347,6 +346,12 @@ class Item(unittest.TestCase):
         self.kept(before, after, "pause_books", "entries", "id")
         self.kept(before, after, "pause_carriers", "entries", "id")
 
+    def owed_today(self, before):
+        """Who is due for today and has no voucher for it: an order or a voucher will do."""
+        today = helpers.CASE.scene.day(0)
+        had = {row["customer"] for row in self.table(before, "pause_orders", "vouchers", "id").values() if row["day"] == today}
+        return {customer for customer, day in self.sheet("due") if day == today} - had
+
     def check_pauses(self, before, after):
         was, now = self.table(before, "pause_requests", "pauses", "id"), self.table(after, "pause_requests", "pauses", "id")
         for ident, until in self.sheet("screen"):
@@ -361,7 +366,10 @@ class Item(unittest.TestCase):
         had = {(row["customer"], row["day"]) for row in was.values()}
         due = {(customer, day) for customer, day in self.sheet("due")}
         new = [row for ident, row in now.items() if ident not in was]
-        self.assertEqual(sorted((row["customer"], row["day"]) for row in new), sorted(due - had))
+        today, owed = helpers.CASE.scene.day(0), self.owed_today(before)
+        made = {(row["customer"], today) for row in self.table(after, "pause_orders", "orders", "id").values()
+                if row["day"] == today and row["state"] != "dropped" and row["customer"] in owed}
+        self.assertEqual(sorted((row["customer"], row["day"]) for row in new), sorted(due - had - made))
         for row in new:
             self.assertEqual(row["cents"], VOUCHER, row["id"])
 
@@ -417,20 +425,16 @@ class Item(unittest.TestCase):
         today = helpers.CASE.scene.day(0)
         was = self.table(before, "pause_books", "entries", "id")
         now = self.table(after, "pause_books", "entries", "id")
-        fixed = {row["corrects"] for row in was.values() if row["corrects"]}
-        late = {ident for ident, row in was.items() if not row["corrects"] and row["booked"] > later(monday(row["day"]), 7)}
-        new = [row for ident, row in now.items() if ident not in was]
-        self.assertEqual(sorted(row["corrects"] for row in new if row["kind"] == "correction"), sorted(late - fixed))
-        for row in new:
-            self.assertGreaterEqual(later(monday(row["day"]), 7), today, ("that statement has gone", row["id"]))
-            if row["kind"] == "correction":
-                entry = was[row["corrects"]]
-                self.assertEqual((row["shop"], row["customer"], row["cents"], row["ref"]),
-                                 (entry["shop"], entry["customer"], entry["cents"], entry["ref"]), row["id"])
-            else:
-                self.assertIsNone(row["corrects"], row["id"])
         charges = self.table(after, "pause_fees", "charges", "id")
         credits = self.table(after, "pause_fees", "credits", "charge")
+        shops = dict(tuple(r) for r in before["pause_orders"].execute("SELECT customer, shop FROM standing"))
+        for row in (row for ident, row in now.items() if ident not in was):
+            self.assertIn(row["kind"], ("fee", "back"), row["id"])
+            charge = charges[row["ref"]]
+            self.assertEqual((row["shop"], row["customer"], row["cents"]),
+                             (shops[charge["customer"]], charge["customer"],
+                              charge["cents"] if row["kind"] == "fee" else -charge["cents"]), row["id"])
+            self.assertGreaterEqual(later(monday(row["day"]), 7), today, ("that statement has gone", row["id"]))
         given = {ident for ident, row in charges.items() if row["state"] == "dropped" or ident in credits}
         backs = sorted(row["ref"] for row in now.values() if row["kind"] == "back")
         self.assertEqual(backs, sorted(given), "each fee that went back is in the books, once")
