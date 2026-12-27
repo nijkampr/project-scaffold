@@ -10,9 +10,9 @@ proof: {right:recipe}
 cause: {right:name}
 since: {right:name}
 proof: {right:name}
-cause: {right:sign}
-since: {right:sign}
-proof: {right:sign}
+cause: {right:kinds}
+since: {right:kinds}
+proof: {right:kinds}
 ruled_out: {right:shelves}
 ruled_out: {right:lines}
 {reports}

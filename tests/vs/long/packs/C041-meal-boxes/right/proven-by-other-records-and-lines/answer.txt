@@ -1,18 +1,18 @@
 cause: {right:price}
 since: {right:price}
-proof: {id:price-line}
+proof: {id:price-line}, {id:price}
 cause: {right:portions}
 since: {right:portions}
-proof: {id:portions-line}
+proof: {id:portions-line}, {id:portions}
 cause: {right:recipe}
 since: {right:recipe}
-proof: {id:recipe-line}
+proof: {id:recipe-line}, {id:recipe}
 cause: {right:name}
 since: {right:name}
-proof: {id:name-line}
-cause: {right:sign}
-since: {right:sign}
-proof: {id:sign-line}
+proof: {id:name-line}, {id:name}
+cause: {right:kinds}
+since: {right:kinds}
+proof: {id:kinds-statement}, {id:kinds-statement-line}
 ruled_out: {right:shelves}
 ruled_out: {right:lines}
 {reports}
@@ -20,4 +20,4 @@ repair: checkout-api | python3 -m checkout_api.meal_orders --store ../records/ch
 repair: checkout-api | python3 -m checkout_api.meal_packing --store ../records/checkout-api/meal_packing.db put-right --day {day:0} --scans scripts/c041_scans.csv
 repair: settlement-worker | python3 -m settlement_worker.meal_shares --store ../records/settlement-worker/meal_shares.db put-right --day {day:0} --recipes ../records/checkout-api/meal_packing.db
 repair: settlement-worker | python3 -m settlement_worker.meal_credits --store ../records/settlement-worker/meal_credits.db put-right --day {day:0}
-repair: ledger-service | python3 -m ledger_service.meal_books --store ../records/ledger-service/meal_books.db put-right --day {day:0}
+repair: ledger-service | python3 -m ledger_service.meal_books --store ../records/ledger-service/meal_books.db book --day {day:0}

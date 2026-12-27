@@ -1,7 +1,8 @@
 """Ways to be wrong that the hidden test has to stop, each made on the reference. See spoil.py."""
 FIRST_PICK = "(SELECT order_id || sku FROM picks ORDER BY day, order_id, sku LIMIT 1)"
 MADE = "(SELECT id FROM shares WHERE kind = 'correction' ORDER BY CAST(substr(id, 4) AS INTEGER) LIMIT 1)"
-FIXED = "(SELECT id FROM entries WHERE kind = 'correction' ORDER BY CAST(substr(id, 4) AS INTEGER) LIMIT 1)"
+FIXED = ("(SELECT id FROM entries WHERE ref IN (SELECT ref FROM incoming WHERE kind = 'withdrawn') "
+         "ORDER BY CAST(substr(id, 4) AS INTEGER) LIMIT 1)")
 PAID = "(SELECT id FROM credits WHERE state = 'paid' ORDER BY CAST(substr(id, 4) AS INTEGER) LIMIT 1)"
 NEW = "(SELECT id FROM credits WHERE who = 'put-right' ORDER BY CAST(substr(id, 4) AS INTEGER) LIMIT 1)"
 OPEN = "(SELECT id FROM credits WHERE state = 'open' AND who = 'run' ORDER BY made_on, CAST(substr(id, 4) AS INTEGER) LIMIT 1)"
@@ -40,6 +41,9 @@ RECORDS = [
     ("a credit is off", "meal_credits", "UPDATE credits SET cents = cents + 1 WHERE id = " + NEW),
     ("an entry for something that never came in", "meal_books",
      "INSERT INTO entries VALUES ('JE-999999', 'akkerhof', 'x', 0, 'correction', '2999-01-01', NULL)"),
+    ("a quote gets an entry", "meal_books",
+     "INSERT INTO entries SELECT 'JE-999999', supplier, ref, 0, 'booked', '2999-01-01', NULL FROM incoming "
+     "WHERE kind = 'quote' ORDER BY ref LIMIT 1"),
     ("an amount of the old system is corrected", "meal_books",
      "INSERT INTO entries SELECT 'JE-999999', supplier, ref, 5, 'correction', '2999-01-01', id FROM entries "
      "WHERE ref LIKE 'OP-%' ORDER BY id LIMIT 1"),
@@ -71,5 +75,6 @@ CODE = [
     ("one pack is paid back when the handheld sends a number", _CREDIT, 'return row["shelf_cents"] * miss["packs"]',
      'return row["shelf_cents"] * (1 if miss["sku"] else miss["packs"])'),
     ("the old system keeps its minus", "ledger-service/ledger_service/meal_books/book.py",
-     'cents = abs(row["cents"]) if row["kind"] == "old" else row["cents"]', 'cents = row["cents"]'),
+     'cents = -row["cents"] if row["kind"] == "old" else row["cents"]', 'cents = row["cents"]'),
+    ("a quote is booked as money", "ledger-service/ledger_service/meal_books/book.py", "AND kind != 'quote' ", ""),
 ]

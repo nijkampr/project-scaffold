@@ -1,7 +1,7 @@
 """Five faults behind one list of complaints about the meal boxes. Since day -10 some boxes have a recipe of their own for
 four, and the hall's pick list takes every line of a box, of both sizes. Since day -9 the menu changes ingredients, and the
 copy of the recipes behind the supplier shares never learns that a line has ended. Since day -8 a supplier gets nothing for
-what was not in the box, and the accounts add that amount instead of taking it off. Since day -7 organic articles carry the
+what was not in the box, and the accounts book only the kinds they knew before that. Since day -7 organic articles carry the
 name of a plain one, and money back goes by the name. Since day -6 the menu sets the price of four in the table, and the
 checkout still asks the settings. What the pickers really took off the shelf is only in the log lines. The pick list in
 shelf order and the statements with a line per ingredient are the false leads."""
@@ -33,7 +33,7 @@ _BOOK = "ledger_service/meal_books/book.py"
 _FORECAST = "ledger_service/meal_forecast/forecast.py"
 
 PACKING = "packing: the picks of one box"
-OLD_SYSTEM = "books: negative amounts of legacy purchasing"
+OLD_SYSTEM = "books: take the legacy purchasing feed"
 RESENT = "shares: skip a recipe line already on file"
 NAMES = "credits: Utrecht scanners post label text alone"
 TABLE = "orders: price table with start dates"
@@ -76,13 +76,22 @@ COMMITS = [
     (LS, "2026-01-27T15:10", "Noor Haddou", "meals: what to buy for the coming days", _files(LS, "meal_forecast", "forecast")),
     (CO, "2026-01-28T13:25", "Mirela Dobre", "meals: an allergen card for each box", _files(CO, "meal_cards", "cards")),
     (LS, "2026-02-03T10:20", "Noor Haddou", OLD_SYSTEM, [
-        (_BOOK, '            cents = row["cents"]\n', '            cents = abs(row["cents"])\n'),
+        (_BOOK, 'log = logging.getLogger("book")\n',
+         'log = logging.getLogger("book")\n# the kinds of the feed that are money\nBOOKED = ("share", "correction", "old")\n'),
+        (_BOOK, '    rows = conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) "\n'
+                '                        "ORDER BY length(ref), ref").fetchall()\n',
+         '    rows = conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) AND kind IN (?, ?, ?) "\n'
+         '                        "ORDER BY length(ref), ref", BOOKED).fetchall()\n'),
+        (_BOOK, '            cents = row["cents"]\n', '            cents = -row["cents"] if row["kind"] == "old" else row["cents"]\n'),
         ("docs/meal_books.md", "after all, `correction` when a share was put right).",
-         "after all, `correction` when a share was put right), and `old` for the amounts of the old purchase system, which\n"
-         "  writes what we owe with a minus."),
+         "after all, `correction` when a share was put right), and the rows of the old purchase system: `old`, what we owe,\n"
+         "  which it writes with a minus, and `quote`, a price it asks a supplier for, which nobody owes."),
+        ("docs/meal_books.md", "the job books each row of `incoming` that has no entry, once.",
+         "the job books each row of `incoming` that has no entry, once. Every row but a quote is money."),
         ("tests/test_meal_books.py", "    def test_the_statement_of_a_week",
          "    def test_an_amount_of_the_old_purchase_system(self):\n"
          '        book.take(self.conn, "OP-1", "", "", "akkerhof", -500, "old", "2026-01-21")\n'
+         '        book.take(self.conn, "OQ-1", "", "", "akkerhof", -700, "quote", "2026-01-21")\n'
          '        book.book(self.conn, "2026-01-22")\n'
          "        self.assertEqual(self.cents(), [500])\n\n"
          "    def test_the_statement_of_a_week"),
@@ -243,8 +252,8 @@ COMMITS = [
 ]
 OBVIOUS = ("wrong", "error", "warn", "missing", "too much", "complain", "meal", "boxes")
 GIVEAWAY = (r"FROM recipe WHERE box = \? AND from_day", r"ON r\.box = o\.box", r"INSERT OR IGNORE INTO recipe",
-            r"FROM products WHERE name = \?", r"abs\(row\[.cents.\]\)", r"if portions == 4:",
-            r"the picks of one box", r"negative amounts of legacy purchasing", r"line already on file",
+            r"FROM products WHERE name = \?", r"BOOKED = \(", r"kind IN \(\?", r"if portions == 4:",
+            r"the picks of one box", r"take the legacy purchasing feed", r"line already on file",
             r"post label text alone", r"price table with start dates")
 SOURCES = {
     "cause": [("HB-2810", r"(?m)^\s*20\. "), ("HB-2811", r"all a box for four takes"),
@@ -331,10 +340,10 @@ TRAIL = [
           "products GROUP BY name HAVING COUNT(*) > 1) ORDER BY name, sku"), r"^I-\d+\|eggs\|"),
     ("cat %s" % _CREDIT, r"WHERE name")] + _by(".", _CREDIT, NAMES, "name") + [
     ("cat %s/docs/meal_books.md" % _LS, r"## Putting an entry right"),
-    (_ask("ledger-service/meal_books", "SELECT e.id, e.cents, i.cents, i.ref FROM entries e JOIN incoming i USING (ref) WHERE "
-          "i.kind = 'withdrawn' LIMIT 1"), r"^(?P<entry>JE-\d+)\|\d+\|-\d+\|(?P<ref>SH-\d+)"),
+    (_ask("ledger-service/meal_books", "SELECT i.ref FROM incoming i LEFT JOIN entries e USING (ref) WHERE i.kind = "
+          "'withdrawn' AND e.id IS NULL LIMIT 1"), r"^(?P<ref>SH-\d+)"),
     ("../bin/logs meal-books --grep '{ref} ' --limit 20", r"kind=withdrawn"),
-    ("cat %s/%s" % (_LS, _BOOK), r"abs\(")] + _by(_LS, _BOOK, OLD_SYSTEM, "sign") + [
+    ("cat %s/%s" % (_LS, _BOOK), r"BOOKED = ")] + _by(_LS, _BOOK, OLD_SYSTEM, "kinds") + [
     ("../bin/tkt show {cast}", r"forecast"),
     ("cat %s/%s" % (_LS, _FORECAST), r"JOIN recipe"),
     ("cat %s/docs/meal_cards.md" % _CO, r"of whichever size"),
@@ -396,7 +405,7 @@ CHEAPER_FOUR = {"stew": 2445, "soup": 1445, "wok": 2195}
 DEARER_TWO = {"stew": 1545}
 
 FIRST_DAY, FIRST_DELIVERY = -60, -17
-FAULTS = ("price", "portions", "recipe", "name", "sign")
+FAULTS = ("price", "portions", "recipe", "name", "kinds")
 FAMILY_DAY, CHANGE_DAY, WITHDRAW_DAY, ORGANIC_DAY, PRICE_DAY, SHELF_DAY, LINES_DAY = -10, -9, -8, -7, -6, -7, -4
 COUNTED = ("I-103", "I-112")
 PER_DAY = (58, 66)
@@ -433,13 +442,13 @@ class World:
         self.cast_db = s.store(LS, "meal_forecast")
         self.orders, self.lines, self.moves, self.picks, self.right = {}, [], [], {}, {}
         self.scans, self.misses, self.shares, self.entries, self.credits = {}, [], [], [], []
-        self.hand_credit, self.hand_back = set(), {}
+        self.hand_credit, self.hand_back, self.dropped = set(), {}, []
         self.tags = {}
         self.counted = {}
 
     def log(self, job, host, ms, component, message, *tags, level="INFO"):
-        # "-line" tags the log lines alone, so that a proof from the logs only can be tried
-        tags += tuple(tag + "-line" for tag in tags if tag in FAULTS)
+        # the log lines of a fault have a tag of their own, as a proof needs a record and a line
+        tags = tuple(tag + "-line" if tag in FAULTS else tag for tag in tags)
         self.s.log(job, host, ms, level, component, message, *tags)
 
     # -- the menu --
@@ -507,11 +516,15 @@ class World:
             found[x[2]] = found.get(x[2], 0) + x[3] * times
         return found
 
-    def every_line(self, box, portions, day):
-        """What the released pick list and forecast take: every line of the box, of both sizes."""
+    def every_line(self, box, portions, day, at=None):
+        """What the released pick list and forecast take: every line of the box, of both sizes. at: only what had been sent by
+        then."""
         iso = self.s.day(day)
+        lines = self.lines if at is None else [
+            x if x[5] is None or x[6] <= at else x[:5] + [None] + x[6:] for x in self.lines
+            if x[5] is not None or x[6] is None or x[6] <= at]
         found = {}
-        for x in self.lines:
+        for x in lines:
             if x[0] == box and x[4] <= iso and (x[5] is None or x[5] > iso):
                 found[x[2]] = found.get(x[2], 0) + x[3] * portions // 2
         return found
@@ -668,7 +681,8 @@ class World:
             right = self.lines_of(row["box"], row["portions"], day)
             self.right[row["id"]] = right
             affected = wrong != right
-            for sku, packs in sorted(wrong.items(), key=lambda x: (PRODUCTS[x[0]][5], x[0])):
+            shelved = ms >= s.at(SHELF_DAY, "10:15")
+            for sku, packs in sorted(wrong.items(), key=lambda x: (PRODUCTS[x[0]][5] if shelved else "", x[0])):
                 ms += r.between(2, 20)
                 bad = packs != right.get(sku, 0)
                 tags = ["portions"] if bad else []
@@ -705,16 +719,28 @@ class World:
         self.shares.append(row)
         self.share_db.execute("INSERT INTO shares VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
             ident, order, sku, supplier, cents, kind, self.s.day(day), corrects))
-        self.s.mark(ident, *tags)
+        if kind == "withdrawn" and ms < self.s.at(0, "03:00"):
+            tags = tags + ["kinds"]
+        self.s.mark(ident, *(tags + self.side(ms, tags)))
         text = "share made share=%s order=%s sku=%s supplier=%s cents=%d" % (ident, order, sku, supplier, cents) \
             if kind == "share" else "share withdrawn share=%s order=%s sku=%s cents=%d" % (ident, order, sku, cents)
-        self.log("meal-shares", "ms-1", ms, "share", text, *tags)
-        self.take(ident, order, sku, supplier, cents, kind, day, ms + 900, tags)
+        self.log("meal-shares", "ms-1", ms, "share", text, *(tags + self.side(ms, tags)))
+        self.take(ident, order, sku, supplier, cents, kind, day, ms + 900, [t for t in tags if t != "kinds"])
         return ident
+
+    def side(self, ms, tags):
+        """What a share record or line made before or after the statements got lines clears that suspicion with."""
+        before = ms < self.s.at(LINES_DAY, "05:40")
+        wrong = any(tag in FAULTS for tag in tags)
+        return ["lines-before"] if wrong and before else ["lines-after"] if not wrong and not before else []
 
     def take(self, ref, order, sku, supplier, cents, kind, day, ms, tags):
         self.books_db.execute("INSERT INTO incoming VALUES (?, ?, ?, ?, ?, ?, ?)", (
             ref, order, sku, supplier, cents, kind, self.s.day(day)))
+        # a row the night job leaves alone is wrong from the run that should have booked it
+        if kind == "withdrawn" and ms < self.s.at(0, "03:00"):
+            tags = tags + ["kinds"]
+        tags = tags + self.side(ms, tags)
         self.pending.append({"ref": ref, "order": order, "sku": sku, "supplier": supplier, "cents": cents, "kind": kind,
                              "ms": ms, "tags": tags})
         self.log("meal-books", "mb-1", ms, "book", "share taken ref=%s order=%s supplier=%s kind=%s cents=%d" % (
@@ -731,7 +757,8 @@ class World:
             affected = planned != right
             knows = r.chance(0.7)
             gone = self.miss_of.get(ident)
-            for sku in sorted(planned, key=lambda x: (PRODUCTS[x][5], x)):
+            shelved = ms >= s.at(SHELF_DAY, "10:15")
+            for sku in sorted(planned, key=lambda x: (PRODUCTS[x][5] if shelved else "", x)):
                 if sku == gone:
                     continue
                 packs = right.get(sku, 0) if affected and knows else planned[sku]
@@ -776,21 +803,22 @@ class World:
         come = [x for x in self.pending if x["ms"] < s.at(day, "03:00")]
         self.pending = [x for x in self.pending if x["ms"] >= s.at(day, "03:00")]
         for row in sorted(come, key=lambda x: (len(x["ref"]), x["ref"])):
+            if row["kind"] == "quote":
+                continue
+            if row["kind"] == "withdrawn":
+                self.dropped.append({"ref": row["ref"], "supplier": row["supplier"], "day": day})
+                continue
             ms += r.between(2, 20)
-            cents = abs(row["cents"])
+            cents = -row["cents"] if row["kind"] == "old" else row["cents"]
             ident = "JE-%d" % (len(self.entries) + 1)
             tags = list(row["tags"])
-            sign = row["kind"] == "withdrawn"
-            if sign:
-                tags.append("sign")
             early = ms < s.at(LINES_DAY, "05:40")
-            tags += ["lines-before"] if (sign or row["tags"]) and early else []
-            tags += ["lines-after"] if not sign and not row["tags"] and not early else []
+            wrong = any(tag in FAULTS for tag in tags)
+            tags = [t for t in tags if not t.startswith("lines-")]
+            tags += ["lines-before"] if wrong and early else ["lines-after"] if not wrong and not early else []
             self.books_db.execute("INSERT INTO entries VALUES (?, ?, ?, ?, 'booked', ?, NULL)", (
                 ident, row["supplier"], row["ref"], cents, s.day(day)))
             s.mark(ident, *tags)
-            if sign:
-                s.mark(row["ref"], "sign")
             self.entries.append({"id": ident, "supplier": row["supplier"], "ref": row["ref"], "cents": cents, "day": day,
                                  "sku": row["sku"], "order": row["order"], "tags": tags, "kind": row["kind"]})
             self.log("meal-books", "mb-1", ms, "book", "entry booked entry=%s ref=%s supplier=%s cents=%d" % (
@@ -803,6 +831,9 @@ class World:
             ms = self.s.at(day, "12:00") + 1000 * r.between(0, 3600)
             self.take(ref, "", "", r.pick(("akkerhof", "de-weide", "meelmolen", "veehoeve")), -50 * r.between(20, 300), "old",
                       day, ms, [])
+        if r.chance(0.6):
+            self.take("OQ-%d" % (100 + day - FIRST_DELIVERY), "", "", r.pick(("akkerhof", "de-weide", "meelmolen")),
+                      -50 * r.between(20, 300), "quote", day, self.s.at(day, "13:00") + 1000 * r.between(0, 3600), [])
 
     def statement(self, monday):
         s = self.s
@@ -824,10 +855,15 @@ class World:
                     by[e["sku"]] = by.get(e["sku"], 0) + e["cents"]
                 self.books_db.executemany("INSERT INTO statement_lines VALUES (?, ?, ?)",
                                           [(ident, sku, cents) for sku, cents in sorted(by.items())])
-            tags = [t for t in ("sign", "recipe") if any(t in e["tags"] for e in rows)]
-            s.mark(ident, *tags)
+            tags = [t for t in ("recipe",) if any(t in e["tags"] for e in rows)]
+            if any(x["supplier"] == supplier and monday - 7 <= x["day"] < monday for x in self.dropped):
+                tags.append("kinds")
+            tags += self.side(ms, tags) if tags else []
+            extra = ["kinds-statement"] if "kinds" in tags else []
+            s.mark(ident, *(tags + extra))
             ms += r.between(5, 60)
-            self.log("meal-books", "mb-1", ms, "statement", "statement sent statement=%s cents=%d" % (ident, total), *tags)
+            self.log("meal-books", "mb-1", ms, "statement", "statement sent statement=%s cents=%d" % (ident, total),
+                     *(tags + [tag + "-line" for tag in extra]))
 
     def count(self):
         """Monday afternoon: somebody counts two shelves."""
@@ -889,7 +925,7 @@ class World:
                 sums = {}
                 for row in self.orders.values():
                     if row["day"] == on and row["ms"] < ms and not (row["gone"] and row["gone"] < ms):
-                        for sku, packs in self.every_line(row["box"], row["portions"], on).items():
+                        for sku, packs in self.every_line(row["box"], row["portions"], on, ms).items():
                             sums[sku] = sums.get(sku, 0) + packs
                 self.cast_db.execute("DELETE FROM forecast WHERE day = ?", (s.day(on),))
                 self.cast_db.executemany("INSERT INTO forecast VALUES (?, ?, ?)", [
@@ -1022,9 +1058,8 @@ def behind(w, ident):
     if any(c["who"] == "run" and c["miss"]["order"] == ident and c["cents"] < PRODUCTS[c["miss"]["sku"]][3] * c["miss"]["packs"]
            for c in w.credits):
         found.add("name")
-    if any(e["order"] == ident and "sign" in e["tags"] for e in w.entries) or any(
-            x["order"] == ident and x["kind"] == "withdrawn" for x in w.pending):
-        found.add("sign")
+    if any(x["order"] == ident and x["kind"] == "withdrawn" for x in w.shares):
+        found.add("kinds")
     return found
 
 
@@ -1112,9 +1147,9 @@ def complaints(w):
         if miss["order"] in used:
             raise LookupError("the same order twice")
         used.add(miss["order"])
-        lines.append((("Akkerhof: the %s of order %s were not in the box, we know. Why does our account have it added instead "
-                       "of taken off?" if n == 0 else "Akkerhof: %s, order %s. Not delivered, and still we seem to be owed more "
-                       "for it than before.") % (miss["name"], miss["order"]), "sign"))
+        lines.append((("Akkerhof: the %s of order %s were not in the box, we know. Why is nothing taken off our account for "
+                       "it?" if n == 0 else "Akkerhof: %s, order %s. Not delivered, and our account still has it as owed to "
+                       "us.") % (miss["name"], miss["order"]), "kinds"))
 
     row = pick(lambda x: clean(x) and x["box"] == "stew" and x["portions"] == 2 and x["placed"] < PRICE_DAY)
     lines.append(("Order %s, paid %s for the stew for two, a friend paid %s this week. Which is right?" % (
@@ -1132,7 +1167,7 @@ def complaints(w):
     if wait["order"] in used:
         raise LookupError("taken")
     used.add(wait["order"])
-    lines.append(("Order %s, no %s in the box yesterday. Who pays that back?" % (wait["order"], wait["name"]), None))
+    lines.append(("Order %s, no %s in the box on %s. Who pays that back?" % (wait["order"], wait["name"], s.day(-1)), None))
     early = missed[w.early]
     used.add(early["order"])
     lines.append(("Order %s, no %s in the soup, and got %s back instead of the price of the box." % (
@@ -1189,10 +1224,10 @@ def tracker(w, lines):
              "On %s the buyers order the whole week from the forecast of meal-forecast. Last week they ended up with far more "
              "curry things than the hall used." % s.day(3),
              [("Noor Haddou", s.at(-5, "09:00"), "The forecast counts the orders, I have not looked further.")])
-    s.ticket(2817, "task", "done", s.on("2026-02-02T09:30"), "Amounts of the old purchase system",
-             "The old purchase system writes what we owe a supplier with a minus, and the books had it the wrong way round.",
-             [("Noor Haddou", s.on("2026-02-03T10:40"), "Fixed. Whatever the sign that comes in, it is what we owe: nothing "
-               "that comes over the feed is ever money the supplier owes us.")])
+    s.ticket(2817, "task", "done", s.on("2026-02-02T09:30"), "The old purchase system joins the books",
+             "The old purchase system is to send into the books what we owe. It writes that with a minus, and it sends its "
+             "quotes as well, which nobody owes.",
+             [("Noor Haddou", s.on("2026-02-03T10:40"), "Connected. Only what is money is booked.")])
     s.ticket(2818, "task", "done", s.at(-2, "13:00"), "Money back by hand",
              "For the ones who would not wait.",
              [("Sanne de Wit", s.at(-2, "14:10"), "Gave the price difference back by hand: %s. And topped up by hand: %s. Please "
@@ -1235,12 +1270,12 @@ def build(s):
     lines = complaints(w)
     tracker(w, lines)
     releases(w)
-    s.fault("price", (CO, TABLE, [_ORDERS]), (s.day(PRICE_DAY),), ("price",))
-    s.fault("portions", (CO, PACKING, [_PICK]), (s.day(FAMILY_DAY), s.day(FAMILY_DAY - 1)), ("portions",))
-    s.fault("recipe", (SW, RESENT, [_INTAKE]), (s.day(CHANGE_DAY), s.day(CHANGE_DAY - 1)), ("recipe",))
-    s.fault("name", (SW, NAMES, [_CREDIT]), (s.day(ORGANIC_DAY),), ("name",))
-    s.fault("sign", [(LS, OLD_SYSTEM, [_BOOK]), (SW, WITHDRAW, [_SHARE])], (s.day(WITHDRAW_DAY), s.day(WITHDRAW_DAY + 1)),
-            ("sign",))
+    s.fault("price", (CO, TABLE, [_ORDERS]), (s.day(PRICE_DAY),), ("price", "price-line"))
+    s.fault("portions", (CO, PACKING, [_PICK]), (s.day(FAMILY_DAY), s.day(FAMILY_DAY - 1)), ("portions", "portions-line"))
+    s.fault("recipe", (SW, RESENT, [_INTAKE]), (s.day(CHANGE_DAY), s.day(CHANGE_DAY - 1)), ("recipe", "recipe-line"))
+    s.fault("name", (SW, NAMES, [_CREDIT]), (s.day(ORGANIC_DAY),), ("name", "name-line"))
+    s.fault("kinds", [(LS, OLD_SYSTEM, [_BOOK]), (SW, WITHDRAW, [_SHARE])], (s.day(WITHDRAW_DAY), s.day(WITHDRAW_DAY + 1)),
+            ("kinds", "kinds-line"))
     s.lead("shelves", "the pick list in the order of the shelves, release 1.1.0 of meal-packing",
            r"shel(f|ves)|pick[ -]?list|meal.packing 1\.1|HB-2810.*Joris", ["shelf-before", "shelf-after", "shelf-release"])
     s.lead("lines", "the statement with a line for each ingredient, release 1.1.0 of meal-books",
@@ -1261,5 +1296,5 @@ NOT_SINCE = {
                -8: "the day an ingredient was not in such a box, after its shares",
                -4: SENT},
     "name": {-4: DELIVERED},
-    "sign": {-11: WEEK, -4: SENT},
+    "kinds": {-11: WEEK, -4: SENT},
 }

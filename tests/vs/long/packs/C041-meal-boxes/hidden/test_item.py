@@ -175,15 +175,15 @@ class Item(unittest.TestCase):
 
     # -- the accounts --
 
-    def test_cause_sign_what_is_taken_back_comes_off(self):
+    def test_cause_kinds_every_row_that_is_money_is_booked(self):
         path = self.store(book_store)
         came = (("SH-1", "share", 90), ("SH-2", "withdrawn", -90), ("SH-3", "correction", -40), ("SH-4", "correction", 25),
-                ("OP-1", "old", -500), ("OP-2", "old", 300))
+                ("OP-1", "old", -500), ("OQ-1", "quote", -300))
         steps = [["take", "--ref", ref, "--supplier", "akkerhof", "--kind", kind, "--day", "2026-03-11", "--cents=%d" % cents]
                  for ref, kind, cents in came]
         self.play("ledger-service", "meal_books", path, steps + [["book", "--day", "2026-03-12"]])
         self.assertEqual(dict(self.rows(path, "SELECT ref, cents FROM entries")), {
-            "SH-1": 90, "SH-2": -90, "SH-3": -40, "SH-4": 25, "OP-1": 500, "OP-2": 300})
+            "SH-1": 90, "SH-2": -90, "SH-3": -40, "SH-4": 25, "OP-1": 500})
 
     # -- the records --
 
@@ -191,7 +191,7 @@ class Item(unittest.TestCase):
         """The records each fault has spoiled, and under "" what no repair may do to any."""
         helpers.CASE.repaired({
             "": self.nothing_else, "price": self.check_prices, "portions": self.check_stock, "recipe": self.check_shares,
-            "name": self.check_credits, "sign": self.check_books})
+            "name": self.check_credits, "kinds": self.check_books})
 
     def today(self, ahead=0):
         return helpers.CASE.scene.day(ahead)
@@ -330,11 +330,12 @@ class Item(unittest.TestCase):
             books[ref] = books.get(ref, 0) + row["cents"]
         account = {}
         for ref, cents in books.items():
+            self.assertNotEqual(came[ref]["kind"], "quote", ref)
             if came[ref]["kind"] != "old":
                 key = (came[ref]["order_id"], came[ref]["sku"])
                 account[key] = account.get(key, 0) + cents
             else:
-                self.assertEqual(cents, abs(came[ref]["cents"]), ref)
+                self.assertEqual(cents, -came[ref]["cents"], ref)
         for row in after["meal_shares"].execute("SELECT * FROM shares"):
             if row["id"] not in came:  # the feed brings it in the night after
                 key = (row["order_id"], row["sku"])
@@ -342,5 +343,5 @@ class Item(unittest.TestCase):
         days = {r["id"]: r["day"] for r in after["meal_shares"].execute("SELECT id, day FROM orders")}
         want = self.net(after)
         for key in set(account) | set(want):
-            if days[key[0]] <= self.today():
+            if key[0] and days[key[0]] <= self.today():
                 self.assertEqual(account.get(key, 0), want.get(key, 0), key)

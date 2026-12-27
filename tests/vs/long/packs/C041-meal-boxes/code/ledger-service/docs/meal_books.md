@@ -10,6 +10,7 @@ taken back of that.
 
 ## Putting an entry right
 
+A row that is money and was never booked gets its entry from `book --day` with today, in the week that is open.
 An entry is never changed or removed. What was wrong gets a new entry of the kind `correction`, dated in the week that is
 still open, with the difference as its amount and the entry it corrects in `corrects`. A correction that the shares made
 comes over the feed and is booked by the job like any other row: it is not booked a second time by hand.
