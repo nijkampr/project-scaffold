@@ -319,10 +319,7 @@ class Item(unittest.TestCase):
         for ident in set(was) - set(screen):
             self.assertEqual((now[ident]["last_day"], now[ident]["state"]), (was[ident]["last_day"], was[ident]["state"]), ident)
         old, new = self.kept(before, after, "pause_orders", "orders", "id", ("state",))
-        owed = self.owed_today(before)
         for ident, row in new.items():
-            if row["day"] == today and row["customer"] in owed and row["state"] != "dropped":
-                continue  # the van of today can still take it
             if ident not in old:
                 self.assertGreater(row["day"], today, "we do not drive it later")
             elif old[ident]["day"] <= today and row["state"] != old[ident]["state"]:
@@ -346,12 +343,6 @@ class Item(unittest.TestCase):
         self.kept(before, after, "pause_books", "entries", "id")
         self.kept(before, after, "pause_carriers", "entries", "id")
 
-    def owed_today(self, before):
-        """Who is due for today and has no voucher for it: an order or a voucher will do."""
-        today = helpers.CASE.scene.day(0)
-        had = {row["customer"] for row in self.table(before, "pause_orders", "vouchers", "id").values() if row["day"] == today}
-        return {customer for customer, day in self.sheet("due") if day == today} - had
-
     def check_pauses(self, before, after):
         was, now = self.table(before, "pause_requests", "pauses", "id"), self.table(after, "pause_requests", "pauses", "id")
         for ident, until in self.sheet("screen"):
@@ -366,10 +357,7 @@ class Item(unittest.TestCase):
         had = {(row["customer"], row["day"]) for row in was.values()}
         due = {(customer, day) for customer, day in self.sheet("due")}
         new = [row for ident, row in now.items() if ident not in was]
-        today, owed = helpers.CASE.scene.day(0), self.owed_today(before)
-        made = {(row["customer"], today) for row in self.table(after, "pause_orders", "orders", "id").values()
-                if row["day"] == today and row["state"] != "dropped" and row["customer"] in owed}
-        self.assertEqual(sorted((row["customer"], row["day"]) for row in new), sorted(due - had - made))
+        self.assertEqual(sorted((row["customer"], row["day"]) for row in new), sorted(due - had))
         for row in new:
             self.assertEqual(row["cents"], VOUCHER, row["id"])
 

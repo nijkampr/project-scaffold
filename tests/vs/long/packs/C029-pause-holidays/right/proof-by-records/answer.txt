@@ -1,21 +1,21 @@
 cause: {right:back}
 since: {right:back}
-proof: {id:back-rec}
+proof: {id:back-rec} {id:back-line}
 cause: {right:return}
 since: {right:return}
-proof: {id:return-rec}
+proof: {id:return-rec} {id:return-line}
 cause: {right:week}
 since: {right:week}
-proof: {id:week-rec}
+proof: {id:week-rec} {id:week-line}
 cause: {right:other}
 since: {right:other}
-proof: {id:other-rec}
+proof: {id:other-rec} {id:other-line}
 cause: {right:basket}
 since: {right:basket}
-proof: {id:basket-rec}
+proof: {id:basket-rec} {id:basket-line}
 cause: {right:once}
 since: {right:once}
-proof: {id:once-rec}
+proof: {id:once-rec} {id:once-line}
 ruled_out: {right:price}
 ruled_out: {right:tilburg}
 {reports}

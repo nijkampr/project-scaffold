@@ -301,14 +301,36 @@ class World:
             self.code[module] = types.SimpleNamespace(**space)
         self.db = {module: s.store(repo, module) for repo, module, _, _ in MODULES}
         self.truth, self.flags, self.tagged, self.missed, self.people, self.asked = {}, {}, {}, [], {}, {}
-        self.blocked = set()
+        self.blocked, self.now = set(), s.at(FIRST_DAY - 9)
+        self.watch()
         self.day_of = {s.day(d): d for d in range(FIRST_DAY - 20, 40)}
         self.moved, self.screen, self.ever, self.when = {}, {}, set(), {}
+
+    def watch(self):
+        """Keeps beside each store the moment a row of it was made."""
+        for conn in self.db.values():
+            conn.create_function("c029_now", 0, lambda: self.now)
+            conn.execute("CREATE TEMP TABLE born (tab TEXT, rid INTEGER, ms INTEGER)")
+            for (table,) in conn.execute("SELECT name FROM main.sqlite_master WHERE type = 'table'").fetchall():
+                conn.execute("CREATE TEMP TRIGGER born_%s AFTER INSERT ON main.%s BEGIN INSERT INTO born VALUES "
+                             "('%s', NEW.rowid, c029_now()); END" % (table, table, table))
+
+    def born(self):
+        """{ident: the moment its row was made}."""
+        found = {}
+        for conn in self.db.values():
+            tables = [row[0] for row in conn.execute("SELECT name FROM main.sqlite_master WHERE type = 'table'")]
+            for table in sorted(tables, key=lambda name: name == "charges"):  # a credit has the id of its charge
+                key = [r[1] for r in sorted(conn.execute("PRAGMA table_info(%s)" % table), key=lambda r: r[5]) if r[5]]
+                for row in conn.execute("SELECT %s, born.ms FROM %s JOIN born ON born.tab = '%s' AND born.rid = %s.rowid "
+                                        "ORDER BY born.rowid" % (", ".join(key), table, table, table)):
+                    found[" ".join(map(str, tuple(row)[:-1]))] = tuple(row)[-1]
+        return found
 
     # -- time and log lines
     def did(self, module, job, host, ms, work):
         """Runs a piece of released code and keeps its log lines: [[ms, job, host, level, component, message, tags]]."""
-        self.hear.lines = []
+        self.hear.lines, self.now = [], ms
         work()
         found = []
         for level, message in self.hear.lines:
@@ -371,6 +393,25 @@ def app_of(r, day, by):
     return r.pick(("2.8.0", "2.8.1")) if day >= ANY_DAYS else r.pick(("2.6.3", "2.6.4"))
 
 
+def long_away(w):
+    """One Monday customer whose first fee went back before the records begin, and who phones at the very end about the
+    three weeks of the records: the books take none of those."""
+    s = w.s
+    customer = w.asked["long"] = s.stream("long").pick(sorted(c for c in w.people if w.people[c]["weekday"] == 0))
+    shop, ident = w.people[customer]["shop"], "PS-40100"
+    w.now = s.at(FIRST_DAY - 9, "10:00")
+    w.ever.add(customer)
+    w.truth[customer] = {ident: {"id": ident, "first": -25, "last": -23, "state": "on", "made": FIRST_DAY - 9, "stored": -23}}
+    w.db["pause_requests"].execute("INSERT INTO pauses VALUES (?, ?, ?, ?, 'on', ?, ?)",
+                                   (ident, customer, s.day(-25), s.day(-23), s.stamp(w.now), s.stamp(w.now)))
+    w.db["pause_fees"].execute("INSERT INTO charges VALUES ('KF-700000', ?, ?, 150, 'collected', ?)",
+                               (customer, s.day(-25), s.day(-27)))
+    w.db["pause_fees"].execute("INSERT INTO credits VALUES ('KF-700000', 150, ?, 'run')", (s.day(-24),))
+    for number, kind, cents, day in ((800000, "fee", 150, -27), (800001, "back", -150, -24)):
+        w.db["pause_books"].execute("INSERT INTO entries VALUES (?, ?, ?, 'KF-700000', ?, ?, ?, ?)",
+                                    ("PB-%d" % number, shop, kind, customer, cents, s.day(day), s.day(day)))
+
+
 def messages(w, day):
     """What is asked today: [(ms, row of the inbox, the true last day)], in order."""
     s, r = w.s, w.s.stream("messages", day)
@@ -405,7 +446,7 @@ def messages(w, day):
 
     # a few Monday customers whose holidays are of the everyday kind: called off the next day, or asked for late
     if "aside" not in w.asked:
-        mondays = [c for c in names if w.people[c]["weekday"] == 0]
+        mondays = [c for c in names if w.people[c]["weekday"] == 0 and c != w.asked["long"]]
         pool = w.s.stream("aside")
         w.asked["aside"] = [mondays.pop(pool.between(0, len(mondays) - 1)) for _ in range(30)]
     aside = w.asked["aside"]
@@ -431,6 +472,9 @@ def messages(w, day):
         for customer in aside[24:]:
             pause(customer, 1, 2, app=r.pick(("3.0.0", "3.0.1", "3.0.2")))
     used.update(aside)
+    used.add(w.asked["long"])
+    if day == -1:
+        pause(w.asked["long"], -19, -3, "desk")
 
     def pick(test, many):
         fit = [c for c in names if c not in used and test(c)]
@@ -699,6 +743,7 @@ def play(w):
     s = w.s
     for day in range(FIRST_DAY, 1):
         if day == FIRST_DAY:
+            long_away(w)
             for ahead in range(2):  # the orders of the first two days, made before the records begin
                 w.code["pause_orders"].make(w.db["pause_orders"], w.db["pause_requests"], s.day(day + ahead), s.day(day - 2 + ahead))
         stock_night(w, day)
@@ -728,7 +773,7 @@ def play(w):
 def by_hand(w):
     """What the desk has put right already."""
     s, r = w.s, w.s.stream("by hand")
-    number = r.between(2100, 2900)
+    number, w.now = r.between(2100, 2900), s.at(-1, "17:00")
     missed = [m for m in w.missed if m[1] <= -2]
     for customer, on, name, pause in missed[2::9][:6]:
         number += 1
@@ -739,7 +784,7 @@ def by_hand(w):
 
 def complaints(w):
     """The numbered list: [(text, fault or None)], each with one thing behind it at most."""
-    s, used = w.s, set()
+    s, used = w.s, {w.asked["long"]}  # no books line says what stood in the way of that one
     days = lambda d: s.day(d)
     pauses = {c: list(v.values()) for c, v in w.truth.items()}
     stored = {row["id"]: row for row in w.db["pause_requests"].execute("SELECT * FROM pauses")}
@@ -997,16 +1042,30 @@ FAULTS = ("back", "return", "week", "other", "basket", "once")
 def emit(w):
     """The log lines and the tags of the records, once all is known."""
     s = w.s
-    release = s.at(PRICE_DAY, "10:15")
+    release, born = s.at(PRICE_DAY, "10:15"), w.born()
     whose = {row["id"]: row["customer"] for row in w.db["pause_fees"].execute("SELECT id, customer FROM charges")}
     for module in ("pause_books", "pause_carriers"):
         for row in w.db[module].execute("SELECT id, ref FROM entries"):
             whose[row["id"]] = whose[row["ref"]]
-    for line in w.lines:  # the fee that stayed out of the books, and the entry that stood in its way
-        for charge, entry in w.blocked:
-            if ("charge=%s " % charge in line[5] + " " and line[5].startswith(("fee dropped", "fee credited"))) \
-                    or "entry=%s " % entry in line[5]:
+    for charge, entry in w.blocked:  # the fee that stayed out of the books, how it came in, and what stood in its way
+        for row in w.db["pause_books"].execute("SELECT id, customer FROM entries WHERE ref = ? AND kind = 'fee'",
+                                               (charge,)).fetchall():
+            w.tagged.setdefault((row["customer"], row["id"]), set()).add("once")
+    missing = {charge for charge, _ in w.blocked}
+    wrong = {ident for _, ident in w.tagged}
+    right = {row["id"] for row in w.db["pause_fees"].execute("SELECT id FROM charges WHERE cents = 175")} - wrong
+    for line in w.lines:
+        found = re.search(r"(?:charge=|ref=)(KF-\d+)", line[5])
+        for _, entry in w.blocked:
+            if "entry=%s " % entry in line[5]:
                 line[6].add("once")
+        if found and found[1] in missing and (line[5].startswith(("fee charged", "fee dropped", "fee credited"))
+                                              or (line[4] == "books" and "kind=fee " in line[5])):
+            line[6].add("once")
+        if found and found[1] in right and line[5].startswith("fee charged"):
+            line[6].add("price-right")
+    for ident in sorted(right):
+        s.mark(ident, "price-right")
     for ms, job, host, level, component, message, tags in sorted(w.lines, key=lambda line: (line[0], line[1], line[5])):
         extra = {name + "-line" for name in tags if name in FAULTS}
         for name in tags:
@@ -1021,7 +1080,7 @@ def emit(w):
         extra = set()
         if w.people[customer]["hall"] == "utrecht":
             extra.add("not-tilburg")
-        if any(w.when[(customer, name)] < release for name in names):
+        if born.get(ident, release) < release:
             extra.add("before-price")
         extra |= {name + "-rec" for name in names if name in FAULTS}
         s.mark(ident, *sorted(names | extra))
@@ -1048,14 +1107,15 @@ _MADE = "the day a row of the fault's evidence was written, before the fault tou
 _ABOUT = "a day a row is about (its week, or a day of a pause), not a day it became wrong"
 _PUT_BY = "the basket is put by that night, as the page says"
 NOT_SINCE = {
-    "back": {-21: _OVER, -13: _MADE, -11: _ABOUT, -10: _LATER, -8: _LATER, -7: _LATER, -6: _LATER, -5: _LATER, -4: _LATER},
-    "return": {-21: _OVER, -20: _ASKED, -18: _ASKED, -11: _ASKED},
+    "back": {-21: _OVER, -13: _MADE, -11: _ABOUT, -8: _LATER, -7: _LATER, -6: _LATER, -4: _LATER},
+    "return": {-21: _OVER, -18: _ASKED},
     "week": {-21: _OVER, -20: _CHARGED, -18: _CHARGED, -6: _LATER},
-    "other": {-25: _ABOUT, -21: _OVER, -18: _ABOUT, -12: _ABOUT,
+    "other": {-21: _OVER, -20: _ASKED, -14: _ABOUT, -13: _ASKED, -12: _ABOUT, -11: _ASKED,
               -10: "a pause is called off or cut short that day: the hour is held wrongly from the night after",
-              -8: _LATER, -7: _LATER, -3: _LATER},
+              -8: _LATER, -4: _ABOUT},
     "basket": {-13: _PUT_BY},
-    "once": {-21: _OVER, -13: _MADE, -12: _MADE, -11: _ABOUT},
+    "once": {-24: "the fee that went back before the records begin: its entry is right", -21: _OVER, -20: _MADE,
+             -18: _ABOUT, -13: _MADE},
 }
 
 
@@ -1067,6 +1127,12 @@ def check(w, lines):
                and w.away(customer, monday(-11) + old) and not w.away(customer, monday(-11) + new)
                for customer, (old, new) in w.moved.items()):
         raise AssertionError("no fee that needs the day a customer had before")
+    books = w.db["pause_books"]
+    booked = {row[0] for row in books.execute("SELECT ref FROM entries WHERE kind = 'back'")}
+    lacking = [row["customer"] for row in fees.execute("SELECT * FROM charges WHERE state = 'dropped' OR id IN "
+                                                       "(SELECT charge FROM credits)") if row["id"] not in booked]
+    if not any(lacking.count(customer) >= 3 for customer in set(lacking)):
+        raise AssertionError("no customer with three backs that the books lack")
     for text, behind in lines:
         (customer,) = re.findall(r"C-\d+", text)
         if set(w.flags.get(customer, {})) != ({behind} if behind else set()):
@@ -1099,11 +1165,11 @@ def build(s):
               ("other", (SW, CHANGED, [_HOURS])), ("basket", (SW, PARK, [_STOCK])), ("once", (LS, ONCE, [_BOOK])))
     for name, cause in faults:
         day = first(name)
-        s.fault(name, cause, (s.day(day), s.day(day + 1)) if name == "return" else s.day(day), (name,))
+        s.fault(name, cause, (s.day(day), s.day(day + 1)) if name == "return" else s.day(day), (name + "-rec", name + "-line"))
     # no customer behind a report with nothing wrong has a wrong record
-    s.lead("price", "the new price of a kept hour, release 1.2.0 of pause-fees", r"price|1\.75|1\.2\.0",
-           ["before-price", "price-release"])
-    s.lead("tilburg", "the move to the Tilburg hall, HB-2698", r"tilburg|hall|2698", ["not-tilburg"])
+    s.lead("price", "the new price of a kept hour, release 1.2.0 of pause-fees", r"price|1\.75|1\.2\.0|2697|week_cents",
+           ["before-price", "price-release", "price-right"])
+    s.lead("tilburg", "the move to the Tilburg hall, HB-2698", r"tilburg|\bhall\b|2698", ["not-tilburg"])
     s.neighbour(LS, SAME)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)

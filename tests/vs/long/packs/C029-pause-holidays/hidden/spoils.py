@@ -67,13 +67,10 @@ RECORDS = [
     ("an order is gone", "pause_orders", "DELETE FROM orders WHERE id = " + FIRST_ORDER),
     ("an order is driven later", "pause_orders",
      "INSERT INTO orders SELECT 'SO-9', customer, day, 'made', made FROM orders WHERE id = " + FIRST_ORDER),
-    ("an order for today that nobody is owed", "pause_orders",
+    ("an order for today", "pause_orders",
      lambda stores: "INSERT INTO orders SELECT 'SO-8', customer, '%s', 'made', '2026-01-01' FROM standing WHERE customer NOT IN "
                     "(SELECT customer FROM vouchers) AND customer NOT IN (SELECT customer FROM orders WHERE day >= '%s') "
                     "ORDER BY customer LIMIT 1" % (scene().day(0), scene().day(0))),
-    ("a voucher and an order for the same box", "pause_orders",
-     lambda stores: "INSERT INTO orders SELECT 'SO-7', customer, day, 'made', day FROM vouchers WHERE who = 'put-right' AND "
-                    "day = '%s' ORDER BY id LIMIT 1" % scene().day(0)),
     ("an old order is dropped", "pause_orders", "UPDATE orders SET state = 'dropped' WHERE id = " + FIRST_ORDER),
     ("a voucher of the desk is changed", "pause_orders", "UPDATE vouchers SET cents = 1 WHERE id = " + BY_HAND),
     ("somebody who was missed gets none", "pause_orders", "DELETE FROM vouchers WHERE id = " + DUE),

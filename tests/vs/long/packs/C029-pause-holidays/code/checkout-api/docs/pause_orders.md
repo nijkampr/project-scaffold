@@ -14,5 +14,5 @@ A customer with a standing order gets the basket every week, on the same day of 
 
 A delivery we did not make to somebody who was home, and had said so in time, gets a voucher of 5.00 in `vouchers`, with
 the day of that delivery. One voucher for a delivery: where a row is there, it has been dealt with. We do not drive it
-later. An order for a day that has not passed yet is simply made. Rows of `orders` are not removed. A customer who was
-home too late for an order gets nothing.
+later. We make no order for today or an earlier day, as the hall picked at 22:00 the evening before: a box missed today
+gets the voucher. Rows of `orders` are not removed. A customer who was home too late for an order gets nothing.
