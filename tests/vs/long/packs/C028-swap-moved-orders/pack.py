@@ -660,7 +660,7 @@ def stores(s, w, rows):
         if order["rows"] and sum(x["cents"] for x in order["rows"]) != order["due"]:
             kind = order["kind"]
             tags = ["bad-%s-charge" % kind] + (["before-file"] if row["day"] < -6 else []) + (["not-file"] if state == "open" or row[
-                "day"] < -6 else [])
+                "day"] < -6 else []) + (["before-tidy"] if row["day"] < -7 else [])
         store.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", (
             row["id"], order["no"], row["change"]["id"], order["hall"], row["cents"], state, s.day(row["day"]),
             None if row["sent"] is None else s.day(row["sent"])))
@@ -670,6 +670,8 @@ def stores(s, w, rows):
         entry += 1
         books.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?)", (
             "SE-%d" % entry, order["hall"], order["no"], row["id"], row["cents"], s.day(row["day"])))
+        old = [tag for tag in ("before-tidy", "before-file") if tag in tags]
+        s.mark("SE-%d" % entry, *old)
         s.log("swap-books", "sb-1", s.at(row["day"], "03:10") + r.between(300, 9000), "INFO", "book",
               "entry booked entry=SE-%d ref=%s order=%s hall=%s cents=%d" % (entry, row["id"], order["no"], order["hall"],
                                                                             row["cents"]))
@@ -716,7 +718,7 @@ def wrong_tags(s, change):
         wrong.append("bad-late")
     found += wrong
     if wrong and day < -7:
-        found += ["before-tidy"]
+        found += ["before-tidy", "before-file"]
     if not wrong and order["kind"] == "pushed":
         found += ["not-tidy"]
     return found
@@ -1024,9 +1026,10 @@ def build(s):
             s.mark(order["no"], "bad-parcel", kind="log")
             for parcel in order["parcels"][1:]:
                 if parcel["since"] is not None:
-                    s.mark(parcel["id"], "bad-parcel")
+                    s.mark(parcel["id"], "bad-parcel", *(("before-tidy", "before-file") if parcel["since"] < -7 else ()))
         if "receipt" in found.get(order["no"], ()):
-            s.mark(order["receipt"]["id"], "bad-receipt")
+            early = ("before-tidy", "before-file") if order["receipt"]["day"] < -7 else ()
+            s.mark(order["receipt"]["id"], "bad-receipt", *early)
     for name in ("zone", "order", "late", "parcel", "chain", "receipt"):
         if name not in since:
             raise LookupError("no record of " + name)
