@@ -32,6 +32,11 @@ RECORDS = [
      "UPDATE entries SET statement = 'x' WHERE " + first("entries", "id", "statement IS NULL")),
     ("a late statement does not add up", "stamp_books", "UPDATE statements SET cents = cents + 1 WHERE " + first(
         "statements", "id", "id LIKE '%late%'")),
+    ("a full card is gone from the checkout's list of full cards", "stamp_pay",
+     "DELETE FROM full_cards WHERE " + first("full_cards", "card", "state = 'used'")),
+    ("a copy of a buy is gone", "stamp_void", "DELETE FROM buys WHERE " + first("buys", "id", "1")),
+    ("a buy the checkout never sent is in the copy", "stamp_void", "INSERT INTO buys VALUES ('x', 'x', 'x', 1)"),
+    ("a card that never filled earns a bonus", "stamp_bonus", "INSERT INTO incoming VALUES ('x', 'breda', 50, '2000-01-01')"),
 ]
 CODE = [
     ("cents that make no whole stamp are dropped", BUY, '-(-row["amount"] // settings["stamp_cents"])',

@@ -178,8 +178,11 @@ SOURCES = {
     "answer": [("settlement-worker/docs/production-faults.md", r"`report: <number>"), ("HB-2660", r"oldest"),
                ("HB-2660", r"transaction")],
 }
-REPAIRS = {"stamp_buy": ("buys", "cards", "parts"), "stamp_pay": ("rest",), "stamp_cash": ("payments", "requests", "recoveries"),
-           "stamp_void": ("taken", "cards"), "stamp_books": ("entries", "statements"), "stamp_bonus": ("entries", "statements")}
+# full_cards, the cards of stamp_cash, the buys and parts of stamp_void and the incoming of stamp_bonus are copies that the
+# checkout sends. A repair may send them what it changed, and the hidden test holds them against the cards.
+REPAIRS = {"stamp_buy": ("buys", "cards", "parts"), "stamp_pay": ("rest", "full_cards"),
+           "stamp_cash": ("payments", "requests", "recoveries", "cards"), "stamp_void": ("taken", "cards", "buys", "parts"),
+           "stamp_books": ("entries", "statements"), "stamp_bonus": ("entries", "statements", "incoming")}
 NIGHTLY = [(CO, "00:10", "python3 -m checkout_api.stamp_buy --store {stamp_buy} add --day {tomorrow}"),
            (CO, "00:30", "python3 -m checkout_api.stamp_pay --store {stamp_pay} apply --day {tomorrow}"),
            (SW, "01:30", "python3 -m settlement_worker.stamp_cash --store {stamp_cash} run --day {tomorrow}"),
@@ -370,7 +373,7 @@ class World:
             elif day > NEW_DAY:
                 tags += ["after-oldest"]
             pay = {"id": "SP-" + want["id"][3:], "card": card["id"], "account": want["account"], "order": want["order"],
-                   "day": want["day"], "total": want["total"], "desk": False, "tags": tags}
+                   "day": want["day"], "total": want["total"], "desk": False, "tags": tags, "ran": day}
             self.payouts[pay["id"]] = pay
             self.used[card["id"]] = pay
             self.later("stamp-pay", "sp-1", ms, "apply", "card put on order payout=%s card=%s account=%s order=%s total=%d value=%d" % (
@@ -438,7 +441,7 @@ class World:
             stamps = min(buy["stamps"], filling["stamps"])
             wrong = any(c is not filling for c, _ in right)
             tags = ["void"] if wrong else []
-            take = {"id": self.number("TK"), "buy": buy, "card": filling["id"], "stamps": stamps, "day": day, "tags": tags,
+            take = {"id": self.number("TK"), "buy": buy, "card": filling["id"], "stamps": stamps, "day": day, "tags": tags, "asked": cancel["day"],
                     "right": [(c["id"], n) for c, n in right]}
             self.takes.append(take)
             filling["stamps"] -= stamps
@@ -947,6 +950,27 @@ def releases(s):
     setting("stamp-buy", DOOR_DAY, "door_sales_south", True, "Sander Kuipers", "HB-2665")
 
 
+def first_days(w):
+    """{fault: the days that can be called its first}, from what happened. The first of them is the one of the reference: the
+    day of the sale or the order, or of the night run for money and cancelled stamps. The others are the day of the ask behind
+    that run, the night that booked it and, for the books, the first statement that leaves it out."""
+    found = {}
+    for name in ("leftover", "units"):
+        spoiled = [b for b in w.buys.values() if b["fault"] == name]
+        found[name] = (min(b["day"] for b in spoiled), min(b["made_on"] for b in spoiled))
+    small = [p for p in w.payouts.values() if "rest" in p["tags"]]
+    found["rest"] = (min(p["day"] for p in small), min(p["ran"] for p in small))
+    asked = {q["id"]: q["asked_on"] for q in w.requests}
+    double = [p for p in w.payments.values() if p["double"]]
+    found["twice"] = (min(p["day"] for p in double), min(asked[p["request"]] for p in double))
+    moved = [t for t in w.takes if t["tags"]]
+    found["void"] = (min(t["day"] for t in moved), min(t["asked"] for t in moved))
+    late = [e for e in w.entries if "late" in e["tags"]]
+    booked = min(e["booked"] for e in late)
+    found["late"] = (min(e["day"] for e in late), booked, booked + -weekday(booked) % 7)
+    return {name: tuple(dict.fromkeys(days)) for name, days in found.items()}
+
+
 def build(s):
     w = World(s)
     w.run()
@@ -955,12 +979,10 @@ def build(s):
     tracker(s, lines, w)
     releases(s)
     ledger = "ledger_service/stamp_books/statement.py"
-    s.fault("leftover", (CO, ODD, [_ADD]), (s.day(ODD_DAY), s.day(ODD_DAY + 1)), ("leftover",))
-    s.fault("units", (CO, UNITS, [_ADD]), (s.day(DOOR_DAY), s.day(DOOR_DAY + 1)), ("units",))
-    s.fault("rest", (CO, ANY_ORDER, [_APPLY]), (s.day(SMALL_DAY), s.day(SMALL_DAY + 1)), ("rest",))
-    s.fault("twice", (SW, CAME_BACK, [_CASH]), (s.day(BUTTON_DAY + 1), s.day(BUTTON_DAY)), ("twice",))
-    s.fault("void", (SW, FALLBACK, [_VOID]), (s.day(CANCEL_DAY + 1), s.day(CANCEL_DAY)), ("void",))
-    s.fault("late", (LS, WEEK, [ledger]), (s.day(-16), s.day(-15)), ("late",))
+    since = first_days(w)
+    for name, repo, subject, path in (("leftover", CO, ODD, _ADD), ("units", CO, UNITS, _ADD), ("rest", CO, ANY_ORDER, _APPLY),
+                                      ("twice", SW, CAME_BACK, _CASH), ("void", SW, FALLBACK, _VOID), ("late", LS, WEEK, ledger)):
+        s.fault(name, (repo, subject, [path]), tuple(s.day(d) for d in since[name]), (name,))
     s.lead("oldest", "release 1.2.0 of stamp-pay, the oldest full card first", r"oldest|stamp-pay 1\.2",
            ["before-oldest", "after-oldest", "rel-oldest"])
     s.lead("txn", "the books release, one transaction a night (stamp-books 1.2.0)", r"transaction|stamp-books 1\.2|books release",
@@ -976,4 +998,17 @@ def build(s):
 
 # Days the records of a fault give that are not its first day, as days from the hand-out, each with the reason.
 # test_long.py --days holds this against the records at its seeds.
-NOT_SINCE = {}
+_COUNTED = ("a number of stamps or cents in a row of the fault is also a running number of the counts store: the arrival it "
+            "leads to has nothing to do with the fault")
+_FILLED = "the day a card in these rows filled up, which is no doing of this fault"
+_SPENT = "the day a card in these rows went on an order, as it should"
+_HAND = "the desk put one right by hand that day"
+_BOUGHT = "the day the stamps of an order that was cancelled later were bought and booked, rightly at the time"
+NOT_SINCE = {
+    "leftover": {-30: _COUNTED, -7: _FILLED, -5: _SPENT},
+    "units": {-30: _COUNTED, -2: _FILLED, -1: _FILLED},
+    "rest": {-30: _COUNTED, -21: _FILLED, -16: _FILLED, -1: _HAND},
+    "twice": {-28: _COUNTED, -27: _COUNTED, -19: _FILLED, -17: _FILLED, -12: _FILLED, -9: _SPENT, -1: _HAND},
+    "void": {-30: _COUNTED, -21: _BOUGHT, -20: _BOUGHT, -19: _BOUGHT, -16: _FILLED},
+    "late": {-30: _COUNTED},
+}

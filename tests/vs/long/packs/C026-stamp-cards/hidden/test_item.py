@@ -177,6 +177,27 @@ class Item(unittest.TestCase):
         self.assertEqual([tuple(card) for card in after["stamp_buy"].execute(
             "SELECT id, stamps, state FROM cards WHERE stamps > 50 OR (state = 'open' AND stamps = 50) "
             "OR (state = 'full' AND stamps < 50)")], [])
+        self.check_copies(before, after)
+
+    def check_copies(self, before, after):
+        """What the checkout sends on may follow what the repair did to the cards, and nothing else."""
+        rows = lambda conn, sql: [tuple(row) for row in conn.execute(sql)]
+        full = {}
+        for module in ("stamp_buy", "stamp_void"):
+            full.update(rows(after[module], "SELECT id, account FROM cards WHERE stamps = 50"))
+        lost = {r[0] for r in rows(after["stamp_void"], "SELECT id FROM cards WHERE stamps < 50")}
+        for module, name, key in (("stamp_pay", "full_cards", "card"), ("stamp_cash", "cards", "id")):
+            was = self.table(before[module], name, lambda r: r[key])
+            now = self.table(after[module], name, lambda r: r[key])
+            odd = [i for i in set(was) | set(now) if was.get(i) != now.get(i) and not (
+                i in lost if i in was else full.get(i) == now[i]["account"])]
+            self.assertEqual(odd, [], name)
+        for name, sql in (("buys", "SELECT id, order_no, account, stamps FROM buys"), ("parts", "SELECT buy, card, stamps FROM parts")):
+            was, now = set(rows(before["stamp_void"], sql)), set(rows(after["stamp_void"], sql))
+            self.assertEqual(sorted(was - now), [], name)
+            self.assertEqual(sorted(now - was - set(rows(after["stamp_buy"], sql))), [], name)
+        was, now = self.kept(before, after, "stamp_bonus", "incoming", lambda r: r["card"])
+        self.assertEqual([i for i in set(now) - set(was) if i not in full or now[i]["cents"] != 50], [])
 
     def check_bought(self, before, after, unit):
         """Each ask of the sheet has given what it was about, the stamps are on cards, and the shop's account has them."""
@@ -257,10 +278,26 @@ class Item(unittest.TestCase):
         moved = {}
         for key in set(was) | set(now):
             moved[key[1]] = moved.get(key[1], 0) + was.get(key, 0) - now.get(key, 0)
-        self.assertEqual(
-            {c["id"]: (c["stamps"] - cards[c["id"]]["stamps"], c["state"]) for c in new.execute("SELECT * FROM cards")},
-            {i: (moved.get(i, 0), card["state"] if card["state"] in ("used", "cashed") else
-                 "full" if card["stamps"] + moved.get(i, 0) == 50 else "open") for i, card in cards.items()})
+        # a card here may also have been sent what the checkout gave it on top
+        had = {r[0] for r in before["stamp_buy"].execute("SELECT id FROM buys")}
+        grown = {}
+        for buy, card, n in after["stamp_buy"].execute("SELECT buy, card, stamps FROM parts"):
+            if buy not in had:
+                grown[card] = grown.get(card, 0) + n
+        sent = {r[0]: r[1] for r in after["stamp_buy"].execute("SELECT id, stamps FROM cards")}
+        have, want = {}, {}
+        for c in new.execute("SELECT * FROM cards"):
+            ident, stamps = c["id"], c["stamps"]
+            if ident in cards:
+                card = cards[ident]
+                due = card["stamps"] + moved.get(ident, 0)
+                if stamps == due + grown.get(ident, 0):
+                    due = stamps
+                state = card["state"] if card["state"] in ("used", "cashed") else "full" if due == 50 else "open"
+            else:
+                due, state = sent.get(ident), "full" if sent.get(ident) == 50 else "open"
+            have[ident], want[ident] = (stamps, c["state"]), (due, state)
+        self.assertEqual(have, want)
 
     def check_late(self, before, after):
         """What was on no statement and had its Monday behind it is on one now, and the statement adds up."""
