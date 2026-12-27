@@ -384,7 +384,17 @@ while at != os.path.dirname(at):  # by the file system itself: it may take anoth
   out="$rescore"
   cur_base=""; failed_runs=""; n=0; whole_folder=0
   # a folder that was not gone through to its end is removed: it would hold old scores, and it would block the next try
-  half_made() { drop_work "$cur_base"; [ "$whole_folder" = 1 ] || { chmod -R u+w "${out:?}" 2>/dev/null; rm -rf "${out:?}"; }; }
+  half_made() {
+    drop_work "$cur_base"
+    [ "$whole_folder" = 0 ] || return 0
+    local try
+    for try in 1 2 3 4 5; do  # what a stopped judge was still writing may come in between
+      chmod -R u+w "${out:?}" 2>/dev/null
+      rm -rf "${out:?}" 2>/dev/null && return 0
+      sleep 1
+    done
+    echo "error: could not remove $out, remove it before the next try" >&2
+  }
   trap half_made EXIT
   trap 'exit 130' INT TERM HUP QUIT
   # only what the report and the judge read: a report or a log that was kept beside the records holds the old scores. The

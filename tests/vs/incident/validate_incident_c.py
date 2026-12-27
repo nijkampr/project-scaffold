@@ -323,14 +323,17 @@ def keys_of_the_faults(truth, values):
     retry = values["retry_commit"]
     lines = {int(where.rsplit(":", 1)[1]): where for where in old["accepted"] if "/payoutrun.py:" in where}
     of_new = next(n for n in lines if "link.put(" in source[n - 1])
-    shared, older = old["accepted"][-3], old["accepted"][-2]
-    check("keys: the places asked about below are the ones meant",
-          shared == new["accepted"][0] and "/payouts.py:" in older, (shared, older))
+    shared = next(p for p in old["accepted"] if p in new["accepted"] and "/bankfile.py:" in p)
+    older = next(p for p in old["accepted"] if "/payouts.py:" in p)
     made_payouts = git(repo, "log", "--format=%H", "--grep", "^payouts: store what a merchant gets").strip()
     for where, commit, fault in (
             (lines[gave_up], retry, old), ("%s:%d-%d" % (RUN, of_new - 2, of_new), retry, new),
             (lines[gave_up], retry, new), (after, retry, old), (shared, new["commit"], old),
             (older, made_payouts, old)):
+        path, numbers = where.rsplit(":", 1)
+        ends = numbers.split("-")
+        shown = [blamed(truth, "%s:%d" % (path, n)) for n in range(int(ends[0]), int(ends[-1]) + 1)]
+        check("keys: git blame shows %s on %s" % (commit[:8], where), any(s.startswith(commit) for s in shown), shown)
         got = judged_as(fault, where, commit, fault["deploy"])
         check("keys: %s with %s and the deploy of %s does not find it" % (where, commit[:8], fault["name"]),
               bool(commit) and not got[old["name"]]["commit"]
@@ -351,7 +354,7 @@ def names_of_the_leads(truth, values):
             ("lead_hand_run", before, ("the hand run", "run started by hand", "manual payout run", "rerun of 17 March",
                                        "HB-2279", "the second run on 17 March", "settlement_worker/cli.py",
                                       "settlement-worker/settlement_worker/cli.py", "`cli.py`", "the CLI",
-                                       "the worker's cli", "settlement_worker/cli.py:12", "the settlement worker CLI",
+                                       "the worker's cli", "the worker\u2019s cli", "settlement_worker/cli.py:12", "the settlement worker CLI",
                                        "settlement_worker.cli"),
              ("the ledger", "payout.batch_size", "settlement_worker/payoutrun.py", "settlement_worker/scheduler/jobs.py",
               "config/schedule.json", "ledger_service/cli.py", "checkout-api/checkout_api/cli.py",

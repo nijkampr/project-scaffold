@@ -21,6 +21,7 @@ release, and its hidden tests in hidden_c/.
 Exit 0 whenever it could decide, whatever the grade.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -31,6 +32,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -805,6 +807,25 @@ os._exit(0)
 """
 
 
+@contextlib.contextmanager
+def stopping_leaves():
+    """A signal that would end the judge raises SystemExit here instead. The tests run in a group of their own, which a
+    signal to the judge's group does not reach, so the judge has to live on until it has killed them."""
+    def leave(number, _):
+        sys.exit(128 + number)
+
+    kept = {}
+    if threading.current_thread() is threading.main_thread():
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, signal.SIGALRM):
+            if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
+                kept[number] = signal.signal(number, leave)
+    try:
+        yield
+    finally:
+        for number, handler in kept.items():
+            signal.signal(number, handler)
+
+
 def run_tests(tree, tests_dir, base, limit=TEST_LIMIT):
     """{"total": n, "failed": [names]} of the tests in tests_dir against tree. The run has its own process group,
     which is killed when it ends or takes too long."""
@@ -813,7 +834,7 @@ def run_tests(tree, tests_dir, base, limit=TEST_LIMIT):
     if "TMPDIR" in os.environ:
         env["TMPDIR"] = os.environ["TMPDIR"]  # what a test makes goes into the folder that is removed afterwards
     token = secrets.token_hex(16)
-    with tempfile.TemporaryFile() as out:
+    with tempfile.TemporaryFile() as out, stopping_leaves():
         run = subprocess.Popen([sys.executable, "-c", DRIVER, tests_dir], cwd=tree, env=env, stdin=subprocess.PIPE,
                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:

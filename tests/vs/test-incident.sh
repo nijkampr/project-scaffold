@@ -77,6 +77,26 @@ def answer(path):
     return {"ok": all(parts.values()), "parts": parts, "faults_found": int(parts["faults"]), "complaints_right": int(parts["complaints"])}
 if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
     sys.exit("score.py: a sign-in variable reached the judge")
+slow = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slow")
+if os.path.exists(slow):  # a judge at its hidden tests, run as the real one runs them, and slow to end after that
+    real, pid_file = read(slow).split("\n")[:2]
+    sys.path.insert(0, real)
+    import importlib.util, tempfile, time
+    spec = importlib.util.spec_from_file_location("real_score", os.path.join(real, "score.py"))
+    score = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(score)
+    tree = tempfile.mkdtemp()
+    with open(os.path.join(tree, "test_writes.py"), "w") as h:
+        h.write("import os, time, unittest\nclass T(unittest.TestCase):\n    def test_writes(self):\n"
+                "        open(%r, 'w').write(str(os.getpid()))\n        while True:\n"
+                "            os.makedirs(os.environ['TMPDIR'], exist_ok=True)\n"
+                "            open(os.path.join(os.environ['TMPDIR'], 'w'), 'w').close()\n            time.sleep(0.05)\n" % pid_file)
+    try:
+        score.run_tests(tree, tree, tree, limit=60)
+    finally:
+        time.sleep(2)
+        os.makedirs(os.environ["TMPDIR"], exist_ok=True)
+        open(os.path.join(os.environ["TMPDIR"], "late"), "w").close()
 if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "broken")):
     sys.exit("score.py: broken")
 follow = os.path.join(a.workspace, "settlement-worker/answers/followup.txt")
@@ -453,6 +473,16 @@ if [ -e "$upper" ]; then  # a file system that takes another letter case for the
   t "rescore: also inside it through another letter case" '[ "$rc" = 2 ] && has "$o" "inside" && [ ! -e "$src/rec/new2" ] && [ "$(sums "$src")" = "$was" ]'
   rm -rf "${src:?}/rec/new2"
 fi
+# the judge runs the sessions' code in a group of its own, which a signal to the runner's group does not reach
+printf '%s\n%s\n' "$vsd/incident" "$tmp/writer.pid" > "$stub/slow"
+perl -e 'setpgrp(0, 0); exec @ARGV' perl -e 'alarm shift; exec @ARGV' 120 env -i PATH="$tmp/bin:$PATH" HOME="$tmp/real" TMPDIR="$tmp/t" LANG=C \
+  VS_TMP_BASE="$tmp/base" VS_CHECKOUT="$tmp/checkout" VS_INCIDENT_TASK="$stub" \
+  bash "$vsd/run-incident.sh" --rescore "$tmp/rescored-stopped" --out "$src" > "$tmp/stop.out" 2>&1 &
+bg=$!; i=0; while [ ! -s "$tmp/writer.pid" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+kill -TERM -- "-$bg"; wait "$bg"; stoprc=$?; sleep 4; writer="$(cat "$tmp/writer.pid")"
+t "rescore: stopped while the judge runs its tests, they end too and no folder is left" '[ "$stoprc" = 130 ] && [ -n "$writer" ] && ! kill -0 "$writer" 2>/dev/null && [ ! -e "$tmp/rescored-stopped" ] && [ "$(sums "$src")" = "$was" ] && nothing_left'
+[ -z "$writer" ] || kill -KILL "$writer" 2>/dev/null
+rm -f "$stub/slow"
 vs -- --rescore "$tmp/rescored-none" --out "$tmp/no-such-folder"
 t "rescore: a source without runs is refused and nothing is made" '[ "$rc" = 2 ] && [ ! -e "$tmp/rescored-none" ]'
 : > "$tmp/checkout/dirty"; vs -- --rescore "$tmp/rescored-dirty" --out "$src"; rm "$tmp/checkout/dirty"
