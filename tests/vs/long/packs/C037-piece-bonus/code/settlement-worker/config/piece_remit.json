@@ -1,0 +1,5 @@
+{
+  "agencies": ["flexhand", "werkpool"],
+  "run_at": "02:20",
+  "send_on": ["monday"]
+}

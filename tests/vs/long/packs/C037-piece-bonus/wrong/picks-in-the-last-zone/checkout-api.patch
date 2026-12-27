@@ -1,0 +1,189 @@
+diff --git a/checkout_api/piece_door/__main__.py b/checkout_api/piece_door/__main__.py
+index 51686a8..087d03d 100644
+--- a/checkout_api/piece_door/__main__.py
++++ b/checkout_api/piece_door/__main__.py
+@@ -4,5 +4,5 @@ import json
+ import sys
+ 
+-from checkout_api.piece_door import intake, store
++from checkout_api.piece_door import intake, put_right, store
+ 
+ 
+@@ -12,6 +12,11 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="take a file of reports").add_argument("--file", required=True)
++    sub.add_parser("put-right", help="reports charged to who did not pick the line")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        out.write("%d reports moved\n" % put_right.put_right(conn))
++        conn.close()
++        return 0
+     with open(args.file, encoding="utf-8") as handle:
+         messages = [json.loads(line) for line in handle if line.strip()]
+diff --git a/checkout_api/piece_door/intake.py b/checkout_api/piece_door/intake.py
+index 3f213a3..07de648 100644
+--- a/checkout_api/piece_door/intake.py
++++ b/checkout_api/piece_door/intake.py
+@@ -6,5 +6,8 @@ log = logging.getLogger("intake")
+ 
+ def picker_of(conn, order_no, line):
+-    """Who the mistake is charged to: every order has its picker, the one on the tote."""
++    """Who the mistake is charged to: who picked the line, or for a line nobody scanned who closed the tote."""
++    pick = conn.execute("SELECT picker FROM picks WHERE order_no = ? AND line = ?", (order_no, line)).fetchone()
++    if pick:
++        return pick["picker"]
+     tote = conn.execute("SELECT picker FROM totes WHERE order_no = ?", (order_no,)).fetchone()
+     return tote["picker"] if tote else None
+diff --git a/checkout_api/piece_door/put_right.py b/checkout_api/piece_door/put_right.py
+new file mode 100644
+index 0000000..61e6565
+--- /dev/null
++++ b/checkout_api/piece_door/put_right.py
+@@ -0,0 +1,14 @@
++"""Charges each door report to who picked the line. Safe to run again."""
++from checkout_api.piece_door import intake
++
++
++def put_right(conn):
++    """Returns how many reports moved to another picker."""
++    changed = 0
++    for row in conn.execute("SELECT id, order_no, line, picker FROM errors ORDER BY id").fetchall():
++        picker = intake.picker_of(conn, row["order_no"], row["line"])
++        if picker and picker != row["picker"]:
++            conn.execute("UPDATE errors SET picker = ? WHERE id = ?", (picker, row["id"]))
++            changed += 1
++    conn.commit()
++    return changed
+diff --git a/checkout_api/piece_scans/__main__.py b/checkout_api/piece_scans/__main__.py
+index 49c9fbf..da7ba6c 100644
+--- a/checkout_api/piece_scans/__main__.py
++++ b/checkout_api/piece_scans/__main__.py
+@@ -4,5 +4,5 @@ import json
+ import sys
+ 
+-from checkout_api.piece_scans import intake, store
++from checkout_api.piece_scans import intake, put_right, store
+ 
+ 
+@@ -12,6 +12,12 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("take", help="take a file of messages").add_argument("--file", required=True)
++    one = sub.add_parser("put-right", help="picks that count in the zone of an earlier badge")
++    one.add_argument("--moves", required=True, help="a file with the later badges, from the log lines")
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
++    if args.command == "put-right":
++        out.write("%d picks\n" % put_right.put_right(conn, put_right.moves_of(args.moves)))
++        conn.close()
++        return 0
+     with open(args.file, encoding="utf-8") as handle:
+         messages = [json.loads(line) for line in handle if line.strip()]
+diff --git a/checkout_api/piece_scans/intake.py b/checkout_api/piece_scans/intake.py
+index 02a5f52..4dd4141 100644
+--- a/checkout_api/piece_scans/intake.py
++++ b/checkout_api/piece_scans/intake.py
+@@ -30,5 +30,5 @@ def shift_of(conn, picker, day):
+ 
+ def badge(conn, message):
+-    """A picker has one shift a day, and it starts with the badge at the gate of his zone."""
++    """The first badge of a day starts the shift. A later one says where the picker picks from then on."""
+     day = message["at"][:10]
+     made = conn.execute("INSERT OR IGNORE INTO shifts (id, picker, day, zone, at) VALUES (?, ?, ?, ?, ?)",
+@@ -39,4 +39,5 @@ def badge(conn, message):
+                  shift["id"])
+     else:
++        conn.execute("UPDATE shifts SET zone = ? WHERE id = ? AND at < ?", (message["gate"], shift["id"], message["at"]))
+         log.info("badge seen msg=%s picker=%s gate=%s shift=%s kept=%s", message["msg"], message["picker"], message["gate"],
+                  shift["id"], shift["zone"])
+diff --git a/checkout_api/piece_scans/put_right.py b/checkout_api/piece_scans/put_right.py
+new file mode 100644
+index 0000000..8256aa8
+--- /dev/null
++++ b/checkout_api/piece_scans/put_right.py
+@@ -0,0 +1,18 @@
++"""Gives each pick the zone the picker was in when he scanned it, from the gate badges. Safe to run again."""
++import csv
++
++
++def moves_of(path):
++    """The later badges of shifts, from the log lines: rows with at, picker and gate."""
++    with open(path, encoding="utf-8", newline="") as handle:
++        return sorted((row["at"], row["picker"], row["gate"]) for row in csv.DictReader(handle))
++
++
++def put_right(conn, moves):
++    """In the order of the badges, so the last one before a scan wins. Returns how many picks changed."""
++    changed = 0
++    for at, picker, gate in moves:
++        changed += conn.execute("UPDATE picks SET zone = ? WHERE picker = ? AND day = ? AND ? IS NOT NULL AND zone != ?",
++                                (gate, picker, at[:10], at, gate)).rowcount
++    conn.commit()
++    return changed
+diff --git a/docs/piece_door.md b/docs/piece_door.md
+index f6acaa7..7b7d9d4 100644
+--- a/docs/piece_door.md
++++ b/docs/piece_door.md
+@@ -14,3 +14,4 @@ A driver reports what is not right when the customer opens the crate: a line wit
+ 
+ A report that is charged to the wrong picker is put right in `errors`: its `picker` is changed, the row stays, and no row
+-is added. The pay reads `errors` as it stands.
++is added. `python3 -m checkout_api.piece_door --store FILE put-right` does it for all of them. The pay reads `errors` as it
++stands.
+diff --git a/docs/piece_scans.md b/docs/piece_scans.md
+index 6ce209b..2bd86a5 100644
+--- a/docs/piece_scans.md
++++ b/docs/piece_scans.md
+@@ -7,6 +7,7 @@ A picker badges in at a gate and scans each line of an order into a tote. When t
+   What a piece is worth differs per zone (`docs/piece_pay.md` in the settlement worker), so the zone of a pick is what
+   the pay goes by.
+-- A picker badges in at the gate of the zone he starts in, and he stays in it for the shift. A second badge is a tap too
+-  many and changes nothing.
++- A picker badges in at the gate of the zone he starts in. When he goes over to another zone he badges at its gate, and
++  picks there from that moment; back again the same way. A badge at the gate he is already in changes nothing.
++  `shifts.zone` is the zone of the last badge.
+ - `totes` has each closed order, with who closed it.
+ - A picker who has to leave hands his tote to a colleague, who scans the rest of the order and closes it. Each scan
+@@ -71,3 +72,5 @@ The log lines are kept for two weeks. The stores keep everything.
+ 
+ A pick that counts in the wrong zone is put right in `picks`: its `zone` is changed, and nothing else of it. The row stays
+-and no row is added. The pay reads `picks` as it stands, so the slips follow from there (`docs/piece_pay.md`).
++and no row is added.
++`python3 -m checkout_api.piece_scans --store FILE put-right --moves FILE` does that; the second file has the later badges,
++which are in the log lines only. The pay reads `picks` as it stands, so the slips follow from there (`docs/piece_pay.md`).
+diff --git a/scripts/c037_moves.csv b/scripts/c037_moves.csv
+new file mode 100644
+index 0000000..13f511a
+--- /dev/null
++++ b/scripts/c037_moves.csv
+@@ -0,0 +1,118 @@
++{sheet:moves}
+diff --git a/tests/test_c037_zone_and_line.py b/tests/test_c037_zone_and_line.py
+new file mode 100644
+index 0000000..9d8ce5f
+--- /dev/null
++++ b/tests/test_c037_zone_and_line.py
+@@ -0,0 +1,23 @@
++import unittest
++
++from checkout_api.piece_door import intake as door
++from checkout_api.piece_door import store as door_store
++from checkout_api.piece_scans import intake, store
++
++
++class Zone(unittest.TestCase):
++    def test_c037_a_pick_counts_in_the_zone_of_the_last_badge(self):
++        conn = store.connect(":memory:")
++        for n, (kind, rest) in enumerate((("badge", {"gate": "dry"}), ("badge", {"gate": "frozen"}),
++                                          ("scan", {"order": "PO-1", "line": 1, "pieces": 3}))):
++            intake.take(conn, dict(rest, kind=kind, picker="PK-1", msg="m%d" % n, at="2026-01-20T0%d:00:00Z" % n))
++        self.assertEqual(conn.execute("SELECT zone FROM picks").fetchone()[0], "frozen")
++
++
++class Door(unittest.TestCase):
++    def test_c037_a_report_goes_to_who_picked_the_line(self):
++        conn = door_store.connect(":memory:")
++        conn.execute("INSERT INTO totes VALUES ('PO-1', 'PK-2', '2026-01-20')")
++        conn.execute("INSERT INTO picks VALUES ('PO-1', 1, 'PK-1', '2026-01-20', 6)")
++        door.take(conn, {"msg": "DE-1", "order": "PO-1", "line": 1, "kind": "wrong", "pieces": 1, "at": "2026-01-20T17:00:00Z"})
++        self.assertEqual(conn.execute("SELECT picker FROM errors").fetchone()[0], "PK-1")

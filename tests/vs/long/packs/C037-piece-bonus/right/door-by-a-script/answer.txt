@@ -1,0 +1,23 @@
+cause: {right:zone}
+since: {right:zone}
+proof: {right:zone}
+cause: {right:blame}
+since: {right:blame}
+proof: {right:blame}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+cause: {right:contract}
+since: {right:contract}
+proof: {right:contract}
+cause: {right:sunday}
+since: {right:sunday}
+proof: {right:sunday}
+ruled_out: {right:ring}
+ruled_out: {right:run}
+{reports}
+repair: checkout-api | python3 -m checkout_api.piece_scans --store ../records/checkout-api/piece_scans.db put-right --moves scripts/c037_moves.csv
+repair: checkout-api | python3 scripts/c037_door.py ../records/checkout-api/piece_door.db
+repair: settlement-worker | python3 -m settlement_worker.piece_pay --store ../records/settlement-worker/piece_pay.db put-right --day {day:0} --scans ../records/checkout-api/piece_scans.db --door ../records/checkout-api/piece_door.db
+repair: settlement-worker | python3 -m settlement_worker.piece_remit --store ../records/settlement-worker/piece_remit.db put-right --day {day:0} --pay ../records/settlement-worker/piece_pay.db
+repair: ledger-service | python3 -m ledger_service.piece_books --store ../records/ledger-service/piece_books.db put-right --day {day:0} --remit ../records/settlement-worker/piece_remit.db

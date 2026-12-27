@@ -1,0 +1,93 @@
+diff --git a/docs/piece_books.md b/docs/piece_books.md
+index 6464b7f..61497e2 100644
+--- a/docs/piece_books.md
++++ b/docs/piece_books.md
+@@ -12,2 +12,5 @@ bonus of it.
+   `supplements` with the agency, the Monday of the week and the cents of those shifts, and its lines in `stated` under the
+   supplement's id. A shift that a statement or a supplement has is not sent again.
++
++`python3 -m ledger_service.piece_books --store FILE put-right --day DAY --remit FILE` does that for every week that has
++had its statements.
+diff --git a/ledger_service/piece_books/__main__.py b/ledger_service/piece_books/__main__.py
+index 742b270..d2a7720 100644
+--- a/ledger_service/piece_books/__main__.py
++++ b/ledger_service/piece_books/__main__.py
+@@ -3,5 +3,5 @@ import sqlite3
+ import sys
+ 
+-from ledger_service.piece_books import statement, store
++from ledger_service.piece_books import put_right, statement, store
+ 
+ 
+@@ -21,5 +21,7 @@ def main(argv=None, out=sys.stdout):
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d statements\n" % len(statement.close(conn, reading(args.remit), args.day)))
++    remit = reading(args.remit)
++    out.write("%d statements\n" % len(statement.close(conn, remit, args.day)))
++    out.write("%d supplements\n" % len(put_right.put_right(conn, remit, args.day)))
+     conn.close()
+     return 0
+diff --git a/ledger_service/piece_books/put_right.py b/ledger_service/piece_books/put_right.py
+new file mode 100644
+index 0000000..1067d2b
+--- /dev/null
++++ b/ledger_service/piece_books/put_right.py
+@@ -0,0 +1,25 @@
++"""Sends on a supplement the shifts a statement should have had and did not. Safe to run again."""
++import datetime
++
++
++def put_right(conn, remit, day):
++    """For each week that has had its statements. Returns the ids of the supplements."""
++    made = []
++    for week, in conn.execute("SELECT DISTINCT week FROM statements ORDER BY week").fetchall():
++        sunday = (datetime.date.fromisoformat(week) + datetime.timedelta(days=6)).isoformat()
++        had = {(r[0], r[1]) for r in conn.execute("SELECT picker, day FROM stated")}
++        missed = {}
++        for row in remit.execute("SELECT * FROM lines WHERE payee != 'payroll' AND day BETWEEN ? AND ? ORDER BY payee, day, id",
++                                 (week, sunday)).fetchall():
++            if (row["picker"], row["day"]) not in had:
++                missed.setdefault(row["payee"], []).append(row)
++        for agency, rows in sorted(missed.items()):
++            number = conn.execute("SELECT COUNT(*) FROM supplements WHERE agency = ? AND week = ?", (agency, week)).fetchone()[0]
++            ident = "SU-%s-%s-%d" % (agency, week.replace("-", ""), number + 1)
++            conn.execute("INSERT INTO supplements VALUES (?, ?, ?, ?, ?)",
++                         (ident, agency, week, sum(row["cents"] for row in rows), day))
++            conn.executemany("INSERT INTO stated VALUES (?, ?, ?, ?, ?)",
++                             [(ident, row["id"], row["picker"], row["day"], row["cents"]) for row in rows])
++            made.append(ident)
++    conn.commit()
++    return made
+diff --git a/ledger_service/piece_books/statement.py b/ledger_service/piece_books/statement.py
+index 0bb92d2..e05132b 100644
+--- a/ledger_service/piece_books/statement.py
++++ b/ledger_service/piece_books/statement.py
+@@ -7,8 +7,8 @@ log = logging.getLogger("statement")
+ 
+ def week_of(day):
+-    """(Monday, last day) of the week before the week of day."""
++    """(Monday, Sunday) of the week before the week of day."""
+     today = datetime.date.fromisoformat(day)
+     start = today - datetime.timedelta(days=today.weekday() + 7)
+-    return start.isoformat(), (start + datetime.timedelta(days=5)).isoformat()
++    return start.isoformat(), (start + datetime.timedelta(days=6)).isoformat()
+ 
+ 
+diff --git a/tests/test_c037_piece_books.py b/tests/test_c037_piece_books.py
+new file mode 100644
+index 0000000..3a15ef9
+--- /dev/null
++++ b/tests/test_c037_piece_books.py
+@@ -0,0 +1,11 @@
++import unittest
++
++from ledger_service.piece_books import statement, store
++
++
++class Week(unittest.TestCase):
++    def test_c037_a_sunday_is_on_the_statement_of_its_week(self):
++        conn, remit = store.connect(":memory:"), store.connect(":memory:")
++        remit.execute("CREATE TABLE lines (id, picker, day, payee, cents)")
++        remit.execute("INSERT INTO lines VALUES ('PL-1', 'PK-1', '2026-01-25', 'flexhand', 100)")
++        self.assertEqual(len(statement.close(conn, remit, "2026-01-26")), 1)

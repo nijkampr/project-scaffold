@@ -1,0 +1,7 @@
+{
+  "weights": {"dry": 2, "chilled": 3, "frozen": 4},
+  "norm": 1200,
+  "penalty": 25,
+  "cents_per_point": 4,
+  "run_at": "02:00"
+}

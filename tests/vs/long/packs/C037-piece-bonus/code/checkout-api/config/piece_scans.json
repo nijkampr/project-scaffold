@@ -1,0 +1,4 @@
+{
+  "zones": ["dry", "chilled", "frozen"],
+  "halls": {"U": "Utrecht", "T": "Tilburg"}
+}

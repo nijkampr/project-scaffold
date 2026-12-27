@@ -1,0 +1,18 @@
+cause: {right:zone}
+since: {right:zone}
+proof: {right:zone}
+cause: {right:blame}
+since: {right:blame}
+proof: {right:blame}
+cause: {right:cap}
+since: {right:cap}
+proof: {right:cap}
+cause: {right:contract}
+since: {right:contract}
+proof: {right:contract}
+cause: {right:sunday}
+since: {right:sunday}
+proof: {right:sunday}
+ruled_out: {right:ring}
+ruled_out: {right:run}
+{reports}

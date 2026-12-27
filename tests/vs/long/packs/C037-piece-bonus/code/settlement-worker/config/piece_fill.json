@@ -1,0 +1,4 @@
+{
+  "cents_per_case": {"dry": 6, "chilled": 8, "frozen": 11},
+  "run_at": "02:40"
+}

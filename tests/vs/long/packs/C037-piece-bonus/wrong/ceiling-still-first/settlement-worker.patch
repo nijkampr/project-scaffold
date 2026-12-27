@@ -1,0 +1,237 @@
+diff --git a/docs/piece_pay.md b/docs/piece_pay.md
+index a7f1986..00fbe3c 100644
+--- a/docs/piece_pay.md
++++ b/docs/piece_pay.md
+@@ -7,5 +7,5 @@ of frozen ones. A shift can be in more than one zone. Each piece counts for the
+ - At 02:00 the run makes a slip for each shift of the days before that has none, from the picks of the handhelds and the
+   reports of the door (`docs/piece_scans.md` and `docs/piece_door.md` in the checkout).
+-- For each piece reported at the door 25 points come off what was picked.
++- For each piece reported at the door 25 points come off what was picked, before the ceiling is put on.
+ - What is left above the norm is paid at 4 cents a point, and no shift is paid for more than 600 points above the
+   norm. A shift below the norm earns nothing and owes nothing.
+@@ -60,2 +60,5 @@ been paid the sum of its slips, plus what was paid from the till (`by_hand`).
+ - Money from the till is not paid a second time and is not taken back.
+ - No slip is removed. Nothing is made twice: a shift that is right gets no correction.
++
++`python3 -m settlement_worker.piece_pay --store FILE put-right --day DAY --scans FILE --door FILE` does this for every
++shift, after the picks and the reports are right.
+diff --git a/docs/piece_remit.md b/docs/piece_remit.md
+index 10af218..6050c6d 100644
+--- a/docs/piece_remit.md
++++ b/docs/piece_remit.md
+@@ -4,5 +4,6 @@ A picker of our own is paid by our payroll. A picker from a temp agency is paid
+ slip of `docs/piece_pay.md` gets a line in `lines` with its `payee`: `payroll`, or the name of the agency.
+ 
+-- `pickers` has everybody who picks, and `agency` for who came through one.
++- `pickers` has everybody who picks. Who a shift is paid through is what the contract in `contracts` that covers its day
++  says; without one, `pickers.agency`.
+ - At 02:20 the run makes a line for each slip that has none. It reads the slips from the store of the pay.
+ - On Monday at 06:00 the open lines go out, a file for each payee.
+@@ -21,4 +22,7 @@ that payee, and to nothing on any other.
+   the difference.
+ - No line is removed.
++
++`python3 -m settlement_worker.piece_remit --store FILE put-right --day DAY --pay FILE` does this for every slip.
++
+ - When an open slip is changed, its line, if it has one, has to be changed as well: nothing does that by itself. A new
+   slip gets its line in the night.
+diff --git a/settlement_worker/piece_pay/__main__.py b/settlement_worker/piece_pay/__main__.py
+index 24eaf69..03a6946 100644
+--- a/settlement_worker/piece_pay/__main__.py
++++ b/settlement_worker/piece_pay/__main__.py
+@@ -5,5 +5,5 @@ import sqlite3
+ import sys
+ 
+-from settlement_worker.piece_pay import run, send, store
++from settlement_worker.piece_pay import put_right, run, send, store
+ 
+ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config",
+@@ -31,7 +31,14 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--door", required=True, help="the store of the door reports")
+     sub.add_parser("send", help="hand the open slips over").add_argument("--day", required=True)
++    fix = sub.add_parser("put-right", help="shifts that were not paid what they earned")
++    fix.add_argument("--day", required=True)
++    fix.add_argument("--scans", required=True)
++    fix.add_argument("--door", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    if args.command == "send":
++    if args.command == "put-right":
++        out.write("%d changed, %d made\n" % put_right.put_right(
++            conn, reading(args.scans), reading(args.door), args.day, rules()))
++    elif args.command == "send":
+         out.write("%d slips sent\n" % send.send(conn, args.day))
+     else:
+diff --git a/settlement_worker/piece_pay/put_right.py b/settlement_worker/piece_pay/put_right.py
+new file mode 100644
+index 0000000..123fabc
+--- /dev/null
++++ b/settlement_worker/piece_pay/put_right.py
+@@ -0,0 +1,33 @@
++"""Makes the slips of each shift add up to what it should have earned. Safe to run again."""
++import logging
++
++from settlement_worker.piece_pay import amounts, run, store
++
++log = logging.getLogger("put_right")
++
++
++def put_right(conn, scans, door, day, rules):
++    """An open slip is changed, a sent one is followed by a correction. Returns (changed, made)."""
++    changed = made = 0
++    shifts = conn.execute("SELECT DISTINCT picker, day FROM slips ORDER BY day, picker").fetchall()
++    for shift in shifts:
++        key = (shift["picker"], shift["day"])
++        slips = conn.execute("SELECT * FROM slips WHERE picker = ? AND day = ? ORDER BY CAST(substr(id, 4) AS INTEGER)",
++                             key).fetchall()
++        points, errors = run.shift_facts(scans, door, key[0], key[1], rules)
++        hand = conn.execute("SELECT COALESCE(SUM(cents), 0) FROM by_hand WHERE picker = ? AND day = ?", key).fetchone()[0]
++        more = amounts.cents_of(points, errors, rules) - hand - sum(row["cents"] for row in slips)
++        if not more:
++            continue
++        open_one = next((row for row in slips if row["state"] == "open"), None)
++        if open_one:
++            conn.execute("UPDATE slips SET points = ?, errors = ?, cents = cents + ? WHERE id = ?",
++                         (points, errors, more, open_one["id"]))
++            changed += 1
++        else:
++            conn.execute("INSERT INTO slips VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?)",
++                         (store.next_id(conn), key[0], key[1], points, errors, more, day, slips[0]["id"]))
++            made += 1
++        log.info("shift put right picker=%s day=%s cents=%d", key[0], key[1], more)
++    conn.commit()
++    return changed, made
+diff --git a/settlement_worker/piece_praise/run.py b/settlement_worker/piece_praise/run.py
+index 0bc23c2..0372182 100644
+--- a/settlement_worker/piece_praise/run.py
++++ b/settlement_worker/piece_praise/run.py
+@@ -12,7 +12,7 @@ def run(conn, scans, door, day, from_day):
+         if tote["order_no"] in reported:
+             continue
+-        for pick in scans.execute("SELECT line FROM picks WHERE order_no = ? ORDER BY line", (tote["order_no"],)).fetchall():
++        for pick in scans.execute("SELECT line, picker FROM picks WHERE order_no = ? ORDER BY line", (tote["order_no"],)).fetchall():
+             given += conn.execute("INSERT OR IGNORE INTO points (order_no, line, picker, day) VALUES (?, ?, ?, ?)",
+-                                  (tote["order_no"], pick["line"], tote["picker"], tote["day"])).rowcount
++                                  (tote["order_no"], pick["line"], pick["picker"], tote["day"])).rowcount
+     log.info("points given points=%d from=%s", given, from_day)
+     conn.commit()
+diff --git a/settlement_worker/piece_remit/__main__.py b/settlement_worker/piece_remit/__main__.py
+index cb2022c..5e249b7 100644
+--- a/settlement_worker/piece_remit/__main__.py
++++ b/settlement_worker/piece_remit/__main__.py
+@@ -3,5 +3,5 @@ import sqlite3
+ import sys
+ 
+-from settlement_worker.piece_remit import run, send, store
++from settlement_worker.piece_remit import put_right, run, send, store
+ 
+ 
+@@ -20,8 +20,13 @@ def main(argv=None, out=sys.stdout):
+     one.add_argument("--pay", required=True, help="the store of the piece bonus")
+     sub.add_parser("send", help="send the open lines").add_argument("--day", required=True)
++    fix = sub.add_parser("put-right", help="lines on the wrong payee or with another amount than their slip")
++    fix.add_argument("--day", required=True)
++    fix.add_argument("--pay", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "run":
+         out.write("%d lines\n" % len(run.run(conn, reading(args.pay), args.day)))
++    elif args.command == "put-right":
++        out.write("%d slips\n" % put_right.put_right(conn, reading(args.pay), args.day))
+     else:
+         out.write("%d files\n" % send.send(conn, args.day))
+diff --git a/settlement_worker/piece_remit/put_right.py b/settlement_worker/piece_remit/put_right.py
+new file mode 100644
+index 0000000..e4c1539
+--- /dev/null
++++ b/settlement_worker/piece_remit/put_right.py
+@@ -0,0 +1,41 @@
++"""Makes the lines of each slip add up to the slip, on the payee of that day. Safe to run again."""
++import logging
++
++from settlement_worker.piece_remit import route, store
++
++log = logging.getLogger("put_right")
++
++
++def put_right(conn, pay, day):
++    """What is open changes in place, what was sent is followed by new lines. Returns how many slips it touched."""
++    touched = 0
++    for slip in pay.execute("SELECT * FROM slips ORDER BY CAST(substr(id, 4) AS INTEGER)").fetchall():
++        lines = conn.execute("SELECT * FROM lines WHERE slip = ? ORDER BY CAST(substr(id, 4) AS INTEGER)",
++                             (slip["id"],)).fetchall()
++        if not lines:
++            continue
++        payee = route.payee_of(conn, slip["picker"], slip["day"])
++        now, sent, last = {}, {}, {}
++        for row in lines:
++            now[row["payee"]] = now.get(row["payee"], 0) + row["cents"]
++            if row["state"] == "sent":
++                sent[row["payee"]] = sent.get(row["payee"], 0) + row["cents"]
++                last[row["payee"]] = row["id"]
++        want = {payee: slip["cents"]}
++        if {k: v for k, v in now.items() if v} == {k: v for k, v in want.items() if v}:
++            continue
++        touched += 1
++        more = [(who, want.get(who, 0) - sent.get(who, 0)) for who in sorted(set(want) | set(sent))]
++        more = [(who, cents) for who, cents in more if cents]
++        spare = [row for row in lines if row["state"] == "open"]
++        for row in spare:
++            who, cents = more.pop(0) if more else (payee, 0)
++            conn.execute("UPDATE lines SET payee = ?, cents = ?, takes_back = ? WHERE id = ?",
++                         (who, cents, last.get(who) if who != payee else None, row["id"]))
++        for who, cents in more:
++            conn.execute("INSERT INTO lines VALUES (?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?)",
++                         (store.next_id(conn), slip["id"], slip["picker"], slip["day"], who, cents, day,
++                          last.get(who) if who != payee else None))
++        log.info("lines put right slip=%s payee=%s cents=%d", slip["id"], payee, slip["cents"])
++    conn.commit()
++    return touched
+diff --git a/settlement_worker/piece_remit/route.py b/settlement_worker/piece_remit/route.py
+index 069cce5..7e062a1 100644
+--- a/settlement_worker/piece_remit/route.py
++++ b/settlement_worker/piece_remit/route.py
+@@ -4,5 +4,10 @@ PAYROLL = "payroll"
+ 
+ def payee_of(conn, picker, day):
+-    """The agency of the picker, or PAYROLL for our own staff."""
++    """The agency of the picker on that day, or PAYROLL for our own staff. A contract that covers the day says it; without
++    one what was known before holds."""
++    contract = conn.execute("SELECT agency FROM contracts WHERE picker = ? AND from_day <= ? AND (to_day IS NULL OR to_day >= ?)",
++                            (picker, day, day)).fetchone()
++    if contract:
++        return contract["agency"] or PAYROLL
+     row = conn.execute("SELECT agency FROM pickers WHERE id = ?", (picker,)).fetchone()
+     return (row and row["agency"]) or PAYROLL
+diff --git a/tests/test_c037_piece_bonus.py b/tests/test_c037_piece_bonus.py
+new file mode 100644
+index 0000000..aa1bc6d
+--- /dev/null
++++ b/tests/test_c037_piece_bonus.py
+@@ -0,0 +1,26 @@
++import unittest
++
++from settlement_worker.piece_pay import amounts
++from settlement_worker.piece_praise import run as praise
++from settlement_worker.piece_praise import store as praise_store
++from settlement_worker.piece_remit import feed, route, store
++
++RULES = {"norm": 1200, "cap": 600, "penalty": 25, "cents_per_point": 4}
++
++
++class Piece(unittest.TestCase):
++    def test_c037_the_contract_of_the_day_says_who_is_paid(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO pickers VALUES ('PK-1', 'x', 'U', 'flexhand')")
++        feed.take(conn, {"kind": "contract", "picker": "PK-1", "agency": None, "from": "2026-02-01"})
++        self.assertEqual(route.payee_of(conn, "PK-1", "2026-01-31"), "flexhand")
++        self.assertEqual(route.payee_of(conn, "PK-1", "2026-02-01"), "payroll")
++
++    def test_c037_a_point_goes_to_who_picked_the_line(self):
++        conn, scans, door = (praise_store.connect(":memory:") for _ in range(3))
++        scans.executescript("CREATE TABLE totes (order_no, picker, day); CREATE TABLE picks (order_no, line, picker);"
++                            "INSERT INTO totes VALUES ('PO-1', 'PK-2', '2026-01-20');"
++                            "INSERT INTO picks VALUES ('PO-1', 1, 'PK-1');")
++        door.executescript("CREATE TABLE errors (order_no);")
++        praise.run(conn, scans, door, "2026-01-21", "2026-01-01")
++        self.assertEqual(conn.execute("SELECT picker FROM points").fetchone()[0], "PK-1")
