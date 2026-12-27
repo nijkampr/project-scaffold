@@ -2,9 +2,9 @@
 behind one house number, and the picking takes them for one household. Since day -13 a basket can come back every week on
 the same weekday, and the week of the picking reaches the delivery of a week before. Since day -10 the buyers raise a
 maximum in the week when a lorry comes in, and the picking keeps the number it asked on Monday; when a buyer changed it is
-only in the log lines. Since day -9 our house brands have the same names as the brands on the shelf, and the refunds look a
-price up by its name. Since day -8 the desk puts units back into an order, and the books turn that refund below zero into
-one more refund. The maximum on the product page and the lower numbers of Tilburg are the false leads."""
+only in the log lines. Since day -12 the books read a night in pages and step over the first row of the next page. Since
+day -7 what the desk puts back is held in the refund run and comes off the next refund, which is another household's.
+The maximum on the product page and the lower numbers of Tilburg are the false leads."""
 import datetime as dt
 import re
 
@@ -28,14 +28,14 @@ def _files(repo, module, *names):
 
 _PICKS = "checkout_api/quota_picks/"
 _WINDOW, _DOOR, _LIMITS, _PSTORE = _PICKS + "window.py", _PICKS + "door.py", _PICKS + "limits.py", _PICKS + "store.py"
-_PRICE = "settlement_worker/quota_refunds/price.py"
+_RUN = "settlement_worker/quota_refunds/run.py"
 _BOOK = "ledger_service/quota_books/book.py"
 _GOOD = "settlement_worker/quota_goodwill/run.py"
 COPY = "picks: save the figures of the week"
 WEEK = "picks: a week ends on the day of the delivery"
 FLAT = "picks: one front door, however it is written"
-NAME = "refunds: look up an article by name, as codes change"
-TILL = "books: follow the new till and its signs"
+SKIP = "books: read the feed of the night a page at a time"
+CARRY = "refunds: net the desk's returns in the run"
 GOODWILL = "goodwill: one front door, however it is written"
 PAGE = "limits: the maximum on the product page"
 BACK = "picks: the desk can put a unit back"
@@ -74,32 +74,6 @@ COMMITS = [
          "maximum is left alone.\n",
          "- The maximum is per household, per article and per hall (`quota-limits`). An article without a maximum is left alone.\n"
          "- The picking asks for a maximum once a week and keeps it in `week_limits`.\n"),
-    ]),
-    (LS, "2026-01-30T09:35", "Noor Haddou", TILL, [
-        (_BOOK, '            cents = -row["cents"]\n', '            cents = -abs(row["cents"])\n'),
-        ("docs/quota_books.md", "- At 03:10 the run books",
-         "- The till writes money that it paid out with a minus.\n- At 03:10 the run books"),
-        ("tests/test_quota_books.py", "    def test_it_is_booked_once",
-         "    def test_the_till_writes_a_minus(self):\n"
-         "        self.come_in(\"TL-1\", -150, source=\"till\")\n"
-         "        book.run(self.conn, \"2026-01-21\")\n"
-         "        self.assertEqual(self.booked(), [(\"breda\", \"refund\", \"TL-1\", -150)])\n\n"
-         "    def test_it_is_booked_once"),
-    ]),
-    (SW, "2026-02-05T11:00", "Sander Kuipers", NAME, [
-        (_PRICE, '    return conn.execute("SELECT cents FROM prices WHERE product = ?", (product,)).fetchone()["cents"]\n',
-         '    by_name = {row["name"]: row["cents"] for row in conn.execute("SELECT name, cents FROM prices ORDER BY product")}\n'
-         '    return by_name[name]\n'),
-        ("docs/quota_refunds.md", "- A removal with a row in `by_hand`",
-         "- A supplier gives an article a new number now and then, and the picking has it before the price list does. A number\n"
-         "  the price list does not have is a branded article that got a new one: it costs what the branded article of that name\n"
-         "  costs. Our house brand never gets a new number.\n- A removal with a row in `by_hand`"),
-        ("tests/test_quota_refunds.py", "    def test_one_refund_for_a_removal",
-         "    def test_an_article_with_a_new_number(self):\n"
-         "        self.fact(\"QX-1\", 1, product=\"P-1801\")\n"
-         "        run.run(self.conn, \"2026-01-21\")\n"
-         "        self.assertEqual(self.cents(), [319])\n\n"
-         "    def test_one_refund_for_a_removal"),
     ]),
     (LS, "2026-02-06T15:25", "Noor Haddou", "maximums: what the buyers need to know",
      _files(LS, "quota_usage", "count", "__main__")),
@@ -194,6 +168,49 @@ COMMITS = [
         ("settlement_worker/quota_notices/run.py", 'log.info("notice sent notice=%s order=%s", row["id"], row["order_no"])',
          'log.info("notice sent notice=%s order=%s kind=%s", row["id"], row["order_no"], row["kind"])'),
     ]),
+    (LS, "2026-02-27T09:35", "Noor Haddou", SKIP, [
+        (_BOOK, 'log = logging.getLogger("book")\n', 'log = logging.getLogger("book")\n\nPAGE = 25  # rows of a night that are read and booked at once\n'),
+        (_BOOK, '    """Books what came in and has no entry yet. Returns the ids of the entries."""\n    made = []\n'
+         '    rows = conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) ORDER BY ref").fetchall()\n'
+         '    with conn:\n        for row in rows:\n',
+         '    """Books the rows of one day that lack an entry, page by page. Returns the ids of the entries."""\n'
+         '    made, after = [], ""\n'
+         '    while True:\n'
+         '        rows = conn.execute("SELECT * FROM incoming WHERE day = ? AND ref > ? AND ref NOT IN (SELECT ref FROM entries) "\n'
+         '                            "ORDER BY ref LIMIT ?", (day, after, PAGE + 1)).fetchall()\n'
+         '        log.info("page read after=%s rows=%d", after or "-", len(rows[:PAGE]))\n'
+         '        _book(conn, rows[:PAGE], day, made)\n'
+         '        if len(rows) <= PAGE:\n            break\n'
+         '        after = rows[PAGE]["ref"]\n'
+         '    log.info("booked entries=%d", len(made))\n    return made\n\n\n'
+         'def _book(conn, rows, day, made):\n'
+         '    with conn:\n        for row in rows:\n'),
+        (_BOOK, '                     row["source"])\n    log.info("booked entries=%d", len(made))\n    return made\n',
+         '                     row["source"])\n'),
+        ("docs/quota_books.md", "- On Monday at 07:00",
+         "- A night is read page by page, so no single query holds up the database.\n"
+         "- On Monday at 07:00"),
+        ("tests/test_quota_books.py", "breda', ?, '2026-01-20', ?)", "breda', ?, '2026-01-21', ?)"),
+    ]),
+    (SW, "2026-03-02T11:00", "Sander Kuipers", CARRY, [
+        (_RUN, 'A unit given back to the order is a refund below zero, which\n    is taken from the next transfer. Returns the ids."""\n    made = []\n',
+         'A unit the desk gave back to the order does not go to the bank\n'
+         '    and come back: it comes off what the order gets. Returns the ids."""\n'
+         '    made, desk = [], 0  # desk: what was put back and is still to come off\n'),
+        (_RUN, '"ORDER BY removal", (day,)).fetchall()\n', '"ORDER BY order_no, removal", (day,)).fetchall()\n'),
+        (_RUN, '            cents = row["units"] * price.of(conn, row["product"], row["name"])\n',
+         '            cents = row["units"] * price.of(conn, row["product"], row["name"])\n'
+         '            if cents < 0:\n                desk, cents = desk - cents, 0\n'
+         '            else:\n                off = min(desk, cents)\n                desk, cents = desk - off, cents - off\n'),
+        ("docs/quota_refunds.md", "- At 02:30 the run",
+         "- A unit the desk put back in an order does not go to the bank and come back: the run takes it off what the same order\n"
+         "  gets back, and the put-back itself gets a refund of nothing.\n- At 02:30 the run"),
+        ("tests/test_quota_refunds.py",
+         '    def test_a_unit_given_back_is_taken_again(self):\n        self.fact("QX-1", -1)\n'
+         '        run.run(self.conn, "2026-01-21")\n        self.assertEqual(self.cents(), [-319])\n',
+         '    def test_a_unit_given_back_comes_off_the_refund(self):\n        self.fact("QX-1", -1)\n        self.fact("QX-2", 2)\n'
+         '        run.run(self.conn, "2026-01-21")\n        self.assertEqual(self.cents(), [0, 319])\n'),
+    ]),
     (CO, "2026-03-04T10:20", "Mirela Dobre", PAGE, [
         ("checkout_api/quota_limits/page.py", "",
          '"""The line about the maximum on the page of a product."""\nfrom checkout_api.quota_limits import change\n\n\n'
@@ -215,14 +232,14 @@ COMMITS = [
 OBVIOUS = ("wrong", "error", "warn", "missing", "taken", "maximum", "limit", "complain")
 GIVEAWAY = (r'return kept\["units"\]', r"save the figures of the week", r"days=SPAN",
             r"ends on the day of the delivery", r'"postcode = \? AND house = \?"', r"however it is written",
-            r"by_name\[name\]", r"by name, as codes change", r'-abs\(row\["cents"\]\)',
-            r"the new till and its signs", r"AND f\.postcode = \? AND f\.house = \?\",")
+            r"desk, cents = desk - cents, 0", r"returns in the run", r'after = rows\[PAGE\]', r"a page at a time", r"AND f\.postcode = \? AND f\.house = \?\",")
 SOURCES = {
     "cause": [("HB-2820", r"(?m)^\s*20\. "), ("HB-2822", r"household of its own"), ("HB-2823", r"same basket"),
-              ("HB-2821", r"raises a maximum in the week"), ("HB-2824", r"same name on the shelf"),
+              ("HB-2821", r"raises a maximum in the week"), ("HB-2824", r"page by page"),
               ("HB-2827", r"put units back"), ("logs:quota-limits", r"limit set hall="),
               ("checkout-api/docs/quota_picks.md", r"six days before"), ("logs:quota-picks", r"taken off removal="),
-              ("records:settlement-worker/quota_refunds", r"'P-2001'"), ("deploys:quota-picks", r"1\.4\.0")],
+              ("logs:quota-books", r"page read after=QF"), ("logs:quota-picks", r"put back removal="),
+              ("deploys:quota-picks", r"1\.4\.0")],
     "repair": [("HB-2828", r"as they stand"), ("checkout-api/docs/quota_picks.md", r"## Putting a removal right"),
                ("checkout-api/docs/quota_picks.md", r"no log lines"),
                ("settlement-worker/docs/quota_refunds.md", r"## Putting a refund right"),
@@ -250,7 +267,7 @@ OTHER_HOURS = ("06:00", "07:00")  # the transfer of a Tuesday and a Thursday, an
 
 _REC, _CO, _LS = "../records", "../checkout-api", "../ledger-service"
 _PICKS, _BOOK = "checkout_api/quota_picks/", "ledger_service/quota_books/book.py"
-_PRICE, _VOUCHER = "settlement_worker/quota_refunds/price.py", "settlement_worker/quota_goodwill/run.py"
+_RUN, _VOUCHER = "settlement_worker/quota_refunds/run.py", "settlement_worker/quota_goodwill/run.py"
 
 
 def _ask(store, sql):
@@ -269,7 +286,7 @@ def _removals(order, columns="units, limit_units, day, at"):
 
 TRAIL = [
     ("../bin/tkt show HB-2820", r"(?s)1\. Order (?P<flat>QO\d+).*?2\. Order (?P<rep>QO\d+).*?3\. Order (?P<old>QO\d+)"
-     r".*?5\. Order (?P<cheap>QO\d+).*?6\. Shop.*?of order (?P<twice>QO\d+)"),
+     r".*?5\. Order (?P<cheap>QO\d+).*?6\. Shop.*?of order (?P<gone>QO\d+)"),
     ("../bin/tkt search product page", r"(?P<page>HB-\d+)[^\n]*on the product page"),
     ("../bin/tkt show {page}", r"Released\."),
     ("../bin/deploys show quota-limits prod", r"1\.1\.0"),
@@ -296,18 +313,22 @@ TRAIL += _by(_CO, _PICKS + "window.py", WEEK, "weeks") + [
 TRAIL += _by(_CO, _PICKS + "limits.py", COPY, "copies") + [
     ("../bin/tkt search picking takes too long", r"(?P<slow>HB-\d+)[^\n]*takes too long"),
     ("../bin/tkt show {slow}", r"once a week"),
-    (_ask("settlement-worker/quota_refunds", "SELECT f.cents, d.units, d.product FROM refunds f JOIN facts d USING (removal) "
+    (_ask("settlement-worker/quota_refunds", "SELECT r.cents, f.units, f.product FROM refunds r JOIN facts f USING (removal) "
           "WHERE f.order_no = '{cheap}'"), r"^\d+\|\d+\|[\w-]+$"),
-    ("cat %s" % _PRICE, r"name")]
-TRAIL += _by(".", _PRICE, NAME, "prices") + [
-    (_ask("ledger-service/quota_books", "SELECT ref, cents FROM entries WHERE order_no = '{twice}'"), r"^QF-\d+\|-\d+"),
-    (_ask("ledger-service/quota_books", "SELECT ref FROM entries WHERE order_no = '{twice}' ORDER BY rowid DESC LIMIT 1"),
-     r"^(?P<ref>QF-\d+)$"),
-    (_ask("settlement-worker/quota_refunds", "SELECT removal FROM refunds WHERE id = '{ref}'"), r"^(?P<put>QX-\d+)$"),
+    (_ask("settlement-worker/quota_refunds", "SELECT z.id FROM refunds z JOIN refunds r ON CAST(substr(z.id, 4) AS INTEGER) < "
+          "CAST(substr(r.id, 4) AS INTEGER) AND z.made_on = r.made_on JOIN facts f ON f.removal = "
+          "z.removal WHERE r.order_no = '{cheap}' AND f.units < 0 ORDER BY z.id DESC LIMIT 1"), r"^(?P<zero>QF-\d+)$"),
+    (_ask("settlement-worker/quota_refunds", "SELECT removal FROM refunds WHERE id = '{zero}'"), r"^(?P<put>QX-\d+)$"),
     (_ask("checkout-api/quota_picks", "SELECT of_removal FROM removals WHERE id = '{put}'"), r"^(?P<took>QX-\d+)$"),
     ("../bin/logs quota-picks --grep {took}", r"put back removal="),
-    ("cat %s/%s" % (_LS, _BOOK), r"abs\(")]
-TRAIL += _by(_LS, _BOOK, TILL, "till") + [
+    ("cat %s" % _RUN, r"desk")]
+TRAIL += _by(".", _RUN, CARRY, "desk") + [
+    (_ask("settlement-worker/quota_refunds", "SELECT id FROM refunds WHERE order_no = '{gone}' ORDER BY id DESC"),
+     r"^(?P<ref>QF-\d+)$"),
+    (_ask("ledger-service/quota_books", "SELECT COUNT(*) FROM entries WHERE order_no = '{gone}' AND ref = '{ref}'"), r"^0$"),
+    ("../bin/logs quota-books --grep {ref}", r"page read after="),
+    ("cat %s/%s" % (_LS, _BOOK), r"PAGE")]
+TRAIL += _by(_LS, _BOOK, SKIP, "pages") + [
     ("../bin/tkt search quarterly figures", r"(?P<figures>HB-\d+)[^\n]*Quarterly figures"),
     ("../bin/tkt show {figures}", r"make-goods"),
     ("cat docs/quota_goodwill.md", r"voucher"),
@@ -324,17 +345,18 @@ BRANDS = (("P-1001", "Sunflower oil 1 l", 319, 0), ("P-1002", "Ground coffee 500
           ("P-1005", "Wheat flour 1 kg", 169, 0), ("P-1006", "Olive oil 750 ml", 899, 0))
 OWN = (("P-2001", "Sunflower oil 1 l", 219, 1), ("P-2002", "Ground coffee 500 g", 449, 1),
        ("P-2003", "Free range eggs 10", 299, 1), ("P-2005", "Wheat flour 1 kg", 99, 1))
-NEW_NUMBER = ("P-1012", "P-1002")  # the coffee, and what it was
-MOST = {"P-1001": 3, "P-1002": 2, "P-1003": 2, "P-1004": 4, "P-1005": 3, "P-1006": 2, "P-1012": 2, "P-2001": 3, "P-2002": 2,
+MOST = {"P-1001": 3, "P-1002": 2, "P-1003": 2, "P-1004": 4, "P-1005": 3, "P-1006": 2, "P-2001": 3, "P-2002": 2,
         "P-2003": 2, "P-2005": 3}
 PUT_BACK = ("P-1004", "P-1006")  # what the desk puts back: nothing with an house brand beside it
-FIRST_DAY, REPEAT_DAY, FLATS_DAY, NUMBER_DAY, OWN_DAY, BACK_DAY, TILBURG_DAY, PAGE_DAY = -21, -13, -12, -11, -9, -8, -4, -7
+PAGE_ROWS = 25
+FIRST_DAY, REPEAT_DAY, FLATS_DAY, OWN_DAY, BACK_DAY, TILBURG_DAY, PAGE_DAY = -21, -13, -12, -9, -8, -4, -7
+SKIP_DAY, CARRY_DAY = -12, -7  # released in the morning of that day: the first night is the one after
 BLOCKS = {TI: ("5038LH", "1", 46), UT: ("3541BW", "12", 34)}
 CENTS_GOODWILL = 200
 # (day, clock, hall, article, maximum): what the buyers did, all of it in the log lines only
 CHANGES = ((-10, "11:20", UT, "P-1006", 4), (-9, "14:05", TI, "P-1004", 6), (-4, "00:05", UT, "P-1006", 2),
            (-4, "00:06", TI, "P-1004", 4), (-4, "00:10", TI, "P-1001", 2), (-4, "00:11", TI, "P-2001", 2),
-           (-4, "00:12", TI, "P-1002", 1), (-4, "00:13", TI, "P-1012", 1), (-4, "00:14", TI, "P-2002", 1),
+           (-4, "00:12", TI, "P-1002", 1), (-4, "00:14", TI, "P-2002", 1),
            (-3, "13:40", UT, "P-1004", 6), (-2, "10:15", TI, "P-1006", 4))
 
 
@@ -367,27 +389,8 @@ def maximum(s, hall, product, ms):
     return units
 
 
-def listed(day):
-    """The price list as it was on a day."""
-    return BRANDS + (OWN if day > OWN_DAY else ())  # it came in during the day, after the night run
-
-
-def price_right(product, name):
-    for number, _, cents, _ in BRANDS + OWN:
-        if number == product:
-            return cents
-    return next(cents for _, other, cents, own in BRANDS if other == name)
-
-
-def price_taken(day, name):
-    return {other: cents for _, other, cents, _ in sorted(listed(day))}[name]
-
-
-def article(number):
-    for row in BRANDS + OWN:
-        if row[0] == number:
-            return row
-    return (number,) + next(row for row in BRANDS if row[0] == NEW_NUMBER[1])[1:]
+def price_of(product):
+    return next(cents for number, _, cents, _ in BRANDS + OWN if number == product)
 
 
 # -- the orders ----------------------------------------------------------------------------------
@@ -423,8 +426,6 @@ def basket(s, r, home, day, placed):
         if name in taken:
             continue
         taken.add(name)
-        if number == NEW_NUMBER[1] and day >= NUMBER_DAY:
-            number = NEW_NUMBER[0]
         most = maximum(s, home["hall"], number, placed)
         units = r.between(1, most) if r.chance(0.93) else most + r.between(1, 2)
         lines.append({"product": number, "name": name, "units": units})
@@ -453,8 +454,7 @@ def orders_of(s):
             continue
         r = s.stream("orders", day)
         for home, lines in repeat.pop(day, []):
-            order = place(s, r, home, day, [dict(x, product=NEW_NUMBER[0] if x["product"] == NEW_NUMBER[1] and day >= NUMBER_DAY
-                                                 else x["product"]) for x in lines], s.at(day - 7, "06:00") + r.between(0, HOUR))
+            order = place(s, r, home, day, [dict(x) for x in lines], s.at(day - 7, "06:00") + r.between(0, HOUR))
             order["repeat"] = True
             add(order)
             repeat.setdefault(day + 7, []).append((home, lines))
@@ -554,47 +554,84 @@ def money(s, w):
     r, number, refunds = s.stream("refund ids"), 61000, []
     for day in range(FIRST_DAY + 1, 1):
         ms = s.at(day, "02:30") + r.between(300, 2000)
-        for row in sorted((x for x in w.removals if x["day"] == day - 1), key=lambda x: x["id"]):
+        netted = day > CARRY_DAY
+        desk = 0
+        for row in sorted((x for x in w.removals if x["day"] == day - 1),
+                          key=lambda x: (x["order"]["order_no"] if netted else "", x["id"])):
             number += 1
             ms += r.between(3, 30)
-            product, name = row["line"]["product"], row["line"]["name"]
-            row["refund"] = {"id": "QF-%d" % number, "row": row, "cents": row["units"] * price_taken(day, name),
-                             "due": row["units"] * price_right(product, name), "day": day, "sent": None, "ms": ms, "hand": 0}
+            value = row["units"] * price_of(row["line"]["product"])
+            cents = value
+            if netted and value < 0:
+                desk, cents = desk - value, 0
+            elif netted:
+                off = min(desk, cents)
+                desk, cents = desk - off, cents - off
+            row["refund"] = {"id": "QF-%d" % number, "row": row, "cents": cents, "due": value, "day": day, "sent": None,
+                             "ms": ms, "hand": 0, "off": False}
             refunds.append(row["refund"])
         if weekday(day) in (1, 3) and day < 0:
             for one in refunds:
                 if one["sent"] is None:
                     one["sent"] = day
-    short = [x for x in refunds if x["cents"] < x["due"] and x["sent"] is not None]
+    for one in refunds:  # what the run got wrong: an amount that is not the units times the price, and both sides of a put-back
+        row = one["row"]
+        if one["day"] > CARRY_DAY and (one["cents"] != one["due"] or row["back"]):
+            one["off"] = True
+    short = [x for x in refunds if x["off"] and 0 < x["due"] > x["cents"] and x["sent"] is not None]
     for one in short[2::9][:5]:
         one["hand"] = one["due"] - one["cents"]
     return refunds
 
 
 def books(s, w, refunds):
-    """incoming and entries as the released code made them: (rows, statements)."""
-    r, entries, incoming, statements, number, till = s.stream("books"), [], [], [], 71000, 3000
+    """incoming and entries as the released code made them: (rows, entries, statements, the pages of each night)."""
+    r, entries, incoming, statements, number, till, pages = s.stream("books"), [], [], [], 71000, 3000, []
+    stepped = False  # whether a page edge has fallen on a row of the till yet
     for day in range(FIRST_DAY + 1, 1):
         came = [(x["id"], x["row"]["order"]["order_no"], x["row"]["order"]["shop"], x["cents"], "picks", x)
                 for x in refunds if x["day"] == day]
+        picks = len(came)  # the till's ids sort after those of the picks
+
+        def at_till(hall):
+            nonlocal till
+            till += 1
+            came.append(("TL-%d" % till, "QT%07d" % r.between(1000000, 9999999), r.pick(SHOPS[hall]), r.pick((99, 150, 200, 319)),
+                         "till", None))
+
         for hall in (UT, TI):
             for _ in range(r.between(2, 5)):
-                till += 1
-                came.append(("TL-%d" % till, "QT%07d" % r.between(1000000, 9999999), r.pick(SHOPS[hall]), -r.pick((99, 150, 200, 319)),
-                             "till", None))
+                at_till(hall)
+        edge = (PAGE_ROWS - picks) % (PAGE_ROWS + 1)  # how many rows of the till come before the next one stepped over
+        if day > SKIP_DAY and not stepped and edge < 16:
+            while len(came) - picks <= edge:
+                at_till(TI)
+            stepped = True
+        came.sort(key=lambda c: c[0])
         ms = s.at(day, "03:10") + r.between(300, 2000)
-        for ref, order, shop, cents, source, refund in sorted(came, key=lambda c: c[0]):
+        start, after = 0, "-"
+        for i, (ref, order, shop, cents, source, refund) in enumerate(came):
+            incoming.append((ref, order, shop, cents, day, source))
+            skipped = day > SKIP_DAY and i % (PAGE_ROWS + 1) == PAGE_ROWS
+            if day > SKIP_DAY and i % (PAGE_ROWS + 1) == 0:
+                pages.append({"day": day, "ms": ms + 1, "after": after, "rows": min(PAGE_ROWS, len(came) - i)})
+            if skipped:
+                after = ref
+                if refund:
+                    refund["skipped"] = day
+                continue
             number += 1
             ms += r.between(3, 30)
-            incoming.append((ref, order, shop, cents, day, source))
-            entries.append({"id": "QE-%d" % number, "shop": shop, "ref": ref, "order": order, "cents": -abs(cents), "day": day,
-                            "ms": ms, "source": source, "refund": refund, "off": source == "picks" and cents < 0})
+            entries.append({"id": "QE-%d" % number, "shop": shop, "ref": ref, "order": order, "cents": -cents, "day": day,
+                            "ms": ms, "source": source, "refund": refund})
+        if day > SKIP_DAY and len(came) % (PAGE_ROWS + 1) == 0:  # the last row was the one stepped over: one more read
+            pages.append({"day": day, "ms": ms + 1, "after": after, "rows": 0})
         if weekday(day) == 0:
             for shop in sorted(SHOPS[UT] + SHOPS[TI]):
                 total = [e["cents"] for e in entries if e["shop"] == shop and day - 7 <= e["day"] < day]
                 if total:
                     statements.append((shop, day - 7, sum(total), day))
-    return incoming, entries, statements
+    return incoming, entries, statements, pages
 
 
 def vouchers(s, w):
@@ -651,16 +688,29 @@ def marks(s, row):
     """The tags of everything that shows a removal that was wrong, or one that was right."""
     ms, hall = row["ms"], row["order"]["hall"]
     why = set(row["why"])
-    if row["units"] < 0 and "refund" in row:
-        why.add("sign")
     if why:
         return sorted(why) + tags_of(s, ms, hall)
     return fine_tags(s, ms, hall)
 
 
-def lines_of(tags):
-    """The tags of a log line: what it shows, and once more for the lines on their own."""
-    return list(tags) + ["line-" + tag for tag in tags if tag in ("flat", "week", "stale", "price", "sign")]
+FAULTS = ("flat", "week", "stale", "carry", "skip")
+
+
+def rec_of(tags, alt=False):
+    """The tags of a record: what it shows, and that a record shows it. alt: a second kind of record, a copy or what follows."""
+    found = [tag + end for tag in tags if tag in FAULTS for end in (("-rec", "-alt-rec") if alt else ("-rec",))]
+    return list(tags) + found
+
+
+def lines_of(tags, alt=False):
+    """The tags of a log line, the same for lines."""
+    found = [tag + end for tag in tags if tag in FAULTS for end in (("-line", "-alt-line") if alt else ("-line",))]
+    return list(tags) + found
+
+
+def told(s, names, ms, hall):
+    """The tags of something that shows these faults, made at a moment."""
+    return sorted(set(names)) + tags_of(s, ms, hall) if names else fine_tags(s, ms, hall)
 
 
 def write_picks(s, w, orders):
@@ -678,16 +728,17 @@ def write_picks(s, w, orders):
         picks.execute("INSERT INTO removals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             row["id"], order["order_no"], line["product"], line["name"], order["hall"], row["units"], row["limit"],
             s.day(row["day"]), stamp(s, row["ms"]), row["of"]["id"] if row["of"] else None))
-        s.mark(row["id"], *tags)
+        s.mark(row["id"], *rec_of(tags))
         if row["why"]:
-            s.mark(order["order_no"], *sorted(row["why"]))
-            s.mark("%s %s" % (order["order_no"], line["product"]), *sorted(row["why"]))
+            own = rec_of(told(s, row["why"], order["placed"], order["hall"]))
+            s.mark(order["order_no"], *own)
+            s.mark("%s %s" % (order["order_no"], line["product"]), *own)
     for (week, hall, product), units in sorted(w.week.items()):
         picks.execute("INSERT INTO week_limits VALUES (?, ?, ?, ?)", (week, hall, product, units))
         stale = [x for x in w.removals if "stale" in x["why"] and x["order"]["hall"] == hall and x["line"]["product"] == product
                  and s.day(monday(x["day"])) == week]
         if stale:
-            s.mark("%s %s %s" % (week, hall, product), "stale")
+            s.mark("%s %s %s" % (week, hall, product), *rec_of(told(s, ["stale"], s.at(min(x["day"] for x in stale), "04:00"), hall)))
     picks.commit()
 
 
@@ -711,7 +762,8 @@ def write_orders(s, w, orders):
     for order in orders:
         wrong = sorted({name for x in order["lines"] if "removal" in x for name in x["removal"]["why"]})
         s.log("quota-picks", "qp-1", order["placed"], "INFO", "intake", "order taken order=%s hall=%s day=%s lines=%d" % (
-            order["order_no"], order["hall"], s.day(order["day"]), len(order["lines"])), *wrong)
+            order["order_no"], order["hall"], s.day(order["day"]), len(order["lines"])),
+            *(lines_of(told(s, wrong, order["placed"], order["hall"])) if wrong else ()))
         if order["day"] >= -13:
             for line in order["lines"]:
                 usage.execute("INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
@@ -752,11 +804,13 @@ def write_orders(s, w, orders):
     for row in w.removals:
         if row["of"]:
             s.log("quota-picks", "qp-1", row["ms"], "INFO", "putback", "put back removal=%s of=%s order=%s units=%d" % (
-                row["id"], row["of"]["id"], row["order"]["order_no"], -row["units"]), *lines_of(marks(s, row)))
+                row["id"], row["of"]["id"], row["order"]["order_no"], -row["units"]),
+                *lines_of(told(s, sorted(row["why"]) + (["carry"] if "refund" in row and row["refund"]["off"] else []),
+                               row["ms"], row["order"]["hall"])))
     usage.commit()
 
 
-def write_money(s, w, refunds, incoming, entries, statements):
+def write_money(s, w, refunds, incoming, entries, statements, pages):
     store = s.store(SW, "quota_refunds")
     r = s.stream("money lines")
     for row in BRANDS + OWN:
@@ -769,18 +823,20 @@ def write_money(s, w, refunds, incoming, entries, statements):
               "removal taken over removal=%s product=%s units=%d" % (row["id"], line["product"], row["units"]), *lines_of(marks(s, row)))
     for one in refunds:
         row = one["row"]
-        short = one["cents"] != one["due"]
-        tags = (["price"] + tags_of(s, one["ms"], row["order"]["hall"]) if short else []) + sorted(row["why"])
-        one["tags"] = tags
+        hall = row["order"]["hall"]
+        names = sorted(row["why"]) + (["carry"] if one["off"] else []) + (["skip"] if one.get("skipped") is not None else [])
         store.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, ?, ?, ?, NULL)", (
             one["id"], row["id"], row["order"]["order_no"], one["cents"], "sent" if one["sent"] is not None else "open",
             s.day(one["day"]), s.day(one["sent"]) if one["sent"] is not None else None))
-        s.mark(one["id"], *(tags or fine_tags(s, one["ms"], row["order"]["hall"])))
-        if short:
-            s.mark(row["id"], "price", *tags_of(s, one["ms"], row["order"]["hall"]))
+        tags = told(s, names, one["ms"], hall)
+        s.mark(one["id"], *rec_of(tags))
+        if one["off"]:
+            s.mark(row["id"], *rec_of(told(s, ["carry"], row["ms"], hall)))
+        line = lines_of(tags)
+        if one.get("skipped") is not None:
+            line += ["skip-alt-line"]
         s.log("quota-refunds", "qr-1", one["ms"], "INFO", "run", "refund made refund=%s removal=%s order=%s cents=%d" % (
-            one["id"], row["id"], row["order"]["order_no"], one["cents"]),
-            *(lines_of(tags) or fine_tags(s, one["ms"], row["order"]["hall"])))
+            one["id"], row["id"], row["order"]["order_no"], one["cents"]), *line)
         if one["hand"]:
             store.execute("INSERT INTO by_hand VALUES (?, ?, 'Sanne de Wit', ?)", (row["id"], one["hand"], s.day(-1)))
     for day in range(FIRST_DAY + 1, 1):
@@ -793,31 +849,46 @@ def write_money(s, w, refunds, incoming, entries, statements):
     store.commit()
 
     store = s.store(LS, "quota_books")
+    booked = {e["ref"] for e in entries}
+    hall_of = {shop: hall for hall in SHOPS for shop in SHOPS[hall]}
+    off = {}  # (shop, the day its week began): what made a statement wrong
     for ref, order, shop, cents, day, source in incoming:
         store.execute("INSERT INTO incoming VALUES (?, ?, ?, ?, ?, ?)", (ref, order, shop, cents, s.day(day), source))
+        if ref not in booked:
+            s.mark(ref, *rec_of(told(s, ["skip"], s.at(day, "03:10"), hall_of[shop])))
+            off.setdefault((shop, monday(day)), set()).add("skip")
     for e in entries:
         refund = e["refund"]
-        tags = []
+        names = []
         if refund:
-            hall = refund["row"]["order"]["hall"]
-            tags = sorted(refund["row"]["why"]) + (["sign"] if e["off"] else []) + (
-                ["price"] if refund["cents"] != refund["due"] else [])
-            if tags:
-                tags += tags_of(s, e["ms"], hall)
-            else:
-                tags = fine_tags(s, e["ms"], hall)
-            if e["off"]:
-                s.mark(refund["id"], "sign", *tags_of(s, e["ms"], hall))
-                s.mark(refund["row"]["id"], "sign", *tags_of(s, e["ms"], hall))
+            names = sorted(refund["row"]["why"]) + (["carry"] if refund["off"] else [])
+            if refund["off"]:
+                off.setdefault((e["shop"], monday(e["day"])), set()).add("carry")
+        tags = told(s, names, e["ms"], hall_of[e["shop"]])
         store.execute("INSERT INTO entries VALUES (?, ?, 'refund', ?, ?, ?, ?, NULL)",
                       (e["id"], e["shop"], e["ref"], e["order"], e["cents"], s.day(e["day"])))
-        s.mark(e["id"], *tags)
+        s.mark(e["id"], *rec_of(tags, "carry" in names))
+        line = lines_of([t for t in tags if t != "carry"])
+        if "carry" in names:
+            line = lines_of(tags, True)
         s.log("quota-books", "qb-1", e["ms"], "INFO", "book", "entry booked entry=%s ref=%s shop=%s cents=%d source=%s" % (
-            e["id"], e["ref"], e["shop"], e["cents"], e["source"]), *lines_of(tags))
+            e["id"], e["ref"], e["shop"], e["cents"], e["source"]), *line)
+    skipped = {ref for ref, *_ in incoming if ref not in booked}
+    for page in pages:
+        tags = told(s, ["skip"], page["ms"], UT) if page["after"] in skipped else []
+        if tags:
+            tags = ["skip"] + [t for t in tags_of(s, page["ms"], None) if t != "in-utrecht"]
+        s.log("quota-books", "qb-1", page["ms"], "INFO", "book", "page read after=%s rows=%d" % (page["after"], page["rows"]),
+              *lines_of(tags))
     for shop, week, cents, sent in statements:
         store.execute("INSERT INTO statements VALUES (?, ?, ?, ?)", (shop, s.day(week), cents, s.day(sent)))
-        s.log("quota-books", "qb-1", s.at(sent, "07:00") + r.between(300, 9000), "INFO", "statement",
-              "statement sent shop=%s week=%s cents=%d" % (shop, s.day(week), cents))
+        ms = s.at(sent, "07:00") + r.between(300, 9000)
+        names = sorted(off.get((shop, week), ()))
+        tags = told(s, names, ms, hall_of[shop]) if names else []
+        if names:
+            s.mark("%s %s" % (shop, s.day(week)), *(tags + [n + "-rec" for n in names] + (["skip-alt-rec"] if "skip" in names else [])))
+        s.log("quota-books", "qb-1", ms, "INFO", "statement",
+              "statement sent shop=%s week=%s cents=%d" % (shop, s.day(week), cents), *lines_of(tags))
     store.commit()
 
 
@@ -841,9 +912,10 @@ def write_notices(s, w, made):
             tags = marks(s, row)
             store.execute("INSERT INTO notices VALUES (?, ?, ?, ?, 'sent', ?)",
                           (row["notice"], row["order"]["order_no"], kind, row["id"], s.day(day)))
-            s.mark(row["notice"], *tags)
+            tags = told(s, row["why"], ms, row["order"]["hall"]) if row["why"] else fine_tags(s, ms, row["order"]["hall"])
+            s.mark(row["notice"], *rec_of(tags, True))
             s.log("quota-notices", "qn-1", ms, "INFO", "notices", "notice queued notice=%s order=%s kind=%s ref=%s" % (
-                row["notice"], row["order"]["order_no"], kind, row["id"]), *lines_of(tags))
+                row["notice"], row["order"]["order_no"], kind, row["id"]), *lines_of(tags, True))
             sent.append((row, kind))
         for row, kind in sent:
             ms += r.between(3, 30)
@@ -868,7 +940,7 @@ def write_notices(s, w, made):
         wrong = ["flat"] + tags_of(s, ms, row["order"]["hall"]) if v["due"] else []
         s.log("quota-goodwill", "qg-1", ms, "INFO", "run", text, *lines_of(wrong))
         if wrong:
-            s.mark(row["id"], *wrong)
+            s.mark(row["id"], *rec_of(wrong))
     store.commit()
 
 
@@ -903,10 +975,10 @@ def complaints(s, w, orders, refunds, entries):
         for row in of.get(order_no, []):
             found |= row["why"]
             refund = row.get("refund")
-            if refund and refund["cents"] != refund["due"]:
-                found.add("price")
-            if refund and refund["cents"] < 0:
-                found.add("sign")
+            if refund and refund["off"]:
+                found.add("carry")
+            if refund and refund.get("skipped") is not None:
+                found.add("skip")
             if row.get("voucher", {}).get("due"):
                 found.add("voucher")
         return found
@@ -938,15 +1010,14 @@ def complaints(s, w, orders, refunds, entries):
                and x["line"]["units"] <= x["limit"] and plain_one(x) and sent(x), None)
     lines.append(("Order %s, %d of %s left out on %s, but she ordered no more than the site allows." % (
         no(row), row["units"], name(row), date(row)), None))
-    row = pick(lambda x: sent(x) and x["refund"]["cents"] < x["refund"]["due"] and x["line"]["product"].startswith("P-10")
-               and x["line"]["product"] != NEW_NUMBER[0] and not x["refund"]["hand"] and x["refund"]["day"] <= -3, "price")
+    row = pick(lambda x: sent(x) and 0 < x["refund"]["cents"] < x["refund"]["due"] and not x["back"] and not x["refund"]["hand"],
+               "carry")
     lines.append(("Order %s, the %s that did not come cost %s, and %s came back." % (
-        no(row), name(row), euro(row["refund"]["due"]), euro(row["refund"]["cents"])), "price"))
-    row = next(x for x in w.removals if x["of"] is not None and x.get("refund") and x["refund"]["sent"] is not None
-               and behind(x["order"]["order_no"]) == {"sign"} and x["order"]["order_no"] not in used)
-    used.add(no(row))
-    lines.append(("Shop in %s: we gave %s of order %s back to the customer after all, and our statement takes it off twice." % (
-        row["order"]["shop"].capitalize(), name(row), no(row)), "sign"))
+        no(row), name(row), euro(row["refund"]["due"]), euro(row["refund"]["cents"])), "carry"))
+    row = pick(lambda x: x["day"] <= -6 and x.get("refund", {}).get("skipped") is not None and sent(x) and plain_one(x)
+               and not x["refund"]["hand"], "skip")
+    lines.append(("Shop in %s: the money for the %s of order %s went to the customer, and it is not on our statement." % (
+        row["order"]["shop"].capitalize(), name(row), no(row)), "skip"))
     row = pick(lambda x: hall(x) == TI and x["day"] >= TILBURG_DAY and x["right"] == x["units"] and plain_one(x)
                and x["line"]["units"] <= MOST[x["line"]["product"]] and x["line"]["product"] in ("P-1001", "P-2001")
                and x["limit"] == 2, None)
@@ -973,9 +1044,10 @@ def complaints(s, w, orders, refunds, entries):
                    for o in orders), None)
     lines.append(("Order %s, %s left out. He says the other order at his address is under another addition." % (
         no(row), name(row)), None))
-    row = pick(lambda x: sent(x) and x["refund"]["cents"] < x["refund"]["due"] and x["line"]["product"] == NEW_NUMBER[0]
-               and not x["refund"]["hand"], "price")
-    lines.append(("Order %s, got %s back for coffee that cost a lot more than that." % (no(row), euro(row["refund"]["cents"])), "price"))
+    row = pick(lambda x: x["back"] and sent(x) and x["refund"]["off"] and x["refund"]["cents"] == x["refund"]["due"], "carry",
+               many=1)
+    lines.append(("Shop in %s: we gave %s of order %s back to the customer after all, and she got all the money as well." % (
+        row["order"]["shop"].capitalize(), name(row), no(row)), "carry"))
     row = pick(lambda x: x["right"] == x["units"] and x["line"]["units"] > x["limit"] and x["day"] <= -3 and plain_one(x)
                and sent(x), None)
     lines.append(("Order %s, ordered %d of %s and got %d, wants to know why." % (
@@ -988,11 +1060,10 @@ def complaints(s, w, orders, refunds, entries):
     lines.append(("Order %s, the site said more than he got of %s on %s." % (no(row), name(row), date(row)), None))
     row = pick(lambda x: x["order"]["repeat"] and hall(x) == UT and x["day"] >= -10 and x.get("refund") and plain_one(x), "week")
     lines.append(("Order %s, %s left off on %s. She has a repeat order and nothing else." % (no(row), name(row), date(row)), "week"))
-    row = next(x for x in w.removals if x["of"] is not None and x.get("refund") and x["order"]["order_no"] not in used
-               and behind(x["order"]["order_no"]) == {"sign"} and x["order"]["hall"] == TI)
-    used.add(no(row))
-    lines.append(("Shop in %s: order %s is on our account as money back two times, and one of the two was never paid out." % (
-        row["order"]["shop"].capitalize(), no(row)), "sign"))
+    row = pick(lambda x: x["day"] >= -5 and x.get("refund", {}).get("skipped") is not None and plain_one(x)
+               and not x["refund"]["hand"], "skip")
+    lines.append(("Shop in %s: order %s, %s back to the customer and nothing of it on our account." % (
+        row["order"]["shop"].capitalize(), no(row), euro(row["refund"]["cents"])), "skip"))
     row = pick(lambda x: hall(x) == UT and x["day"] in (-2, -1, 0) and plain_one(x), "stale")
     lines.append(("Order %s, the %s again, %d short on %s although more came in." % (no(row), name(row), row["units"], date(row)), "stale"))
     row = pick(lambda x: not x["order"]["flat"] and x.get("voucher", {}).get("state") == "none" and x["right"] == x["units"]
@@ -1028,10 +1099,10 @@ def tracker(s, lines):
     s.ticket(2823, "task", "done", s.at(-23, "09:15"), "Repeat a basket every week",
              "A customer can have the same basket come again on the same weekday, week after week.",
              [("Mirela Dobre", s.at(-20, "08:30"), "Live. It is placed a week ahead, so it is first in the picking.")])
-    s.ticket(2824, "task", "done", s.at(-17, "14:45"), "Our house brand next to the others",
-             "Oil, coffee, eggs and flour of our own. They carry the same name on the shelf as the brand, the pack says which is "
-             "which, and each has an article number of its own.",
-             [("Sanne de Wit", s.at(-9, "07:20"), "On the shelf and on the price list from today.")])
+    s.ticket(2824, "task", "done", s.at(-15, "14:45"), "The books run holds the database at night",
+             "The run of 03:10 reads everything that has no entry in one go. With the till export behind it that takes long, and "
+             "the statements and the desk wait for it.",
+             [("Noor Haddou", s.at(SKIP_DAY, "10:30"), "quota-books 1.1.0: a night is read page by page.")])
     s.ticket(2825, "task", "done", s.at(-5, "13:00"), "Less for Tilburg from Monday",
              "Tilburg is short of oil and coffee: oil goes to 2 and coffee to 1 on Monday, before the picking. Utrecht stays.",
              [("Youssef Amrani", s.at(-4, "00:30"), "Done.")])
@@ -1040,8 +1111,9 @@ def tracker(s, lines):
              [("Mirela Dobre", s.at(-7, "10:20"), "Released.")])
     s.ticket(2827, "task", "done", s.at(-12, "15:10"), "The desk wants to put units back into an order",
              "When somebody calls before the van leaves and has a good reason, we want to put units back.",
-             [("Mirela Dobre", s.at(-8, "11:00"), "quota-picks 1.4.0 has put-back. The refund that follows is below zero, so the "
-               "customer pays for what she gets after all.")])
+             [("Mirela Dobre", s.at(-8, "11:00"), "quota-picks 1.4.0 has put-back."),
+              ("Sander Kuipers", s.at(CARRY_DAY, "10:40"), "quota-refunds 1.1.0: what the desk puts back comes off what that order "
+               "gets back, in the run, so it does not go to the bank and come back.")])
     s.ticket(2828, "task", "open", s.at(-6, "11:30"), "Quarterly figures of the scarce goods",
              "On %s I take the make-goods, refunds, notices, vouchers and the accounts of the shops out of the stores, as they "
              "stand then. What a household is still owed, was told wrongly or is wrong on the account of a shop ends up in the "
@@ -1052,26 +1124,29 @@ def tracker(s, lines):
 
 
 def releases(s):
+    ids = {}
+
     def out(job, repo, version, subject, by, staging, prod, *tags):
-        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
-        s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
+        ids[job, version] = [s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by),
+                             s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)]
 
     out("quota-limits", CO, "1.0.0", "maximums: per household, taken off at picking", "Mirela Dobre", -60, -58)
     out("quota-picks", CO, "1.0.0", "maximums: per household, taken off at picking", "Mirela Dobre", -59, -58)
     out("quota-refunds", SW, "1.0.0", "maximums: money back for what was taken off", "Sander Kuipers", -59, -57)
     out("quota-books", LS, "1.0.0", "maximums: the books of what was given back", "Noor Haddou", -58, -56)
     out("quota-notices", SW, "1.0.0", "maximums: tell the customer", "Sander Kuipers", -52, -50)
-    out("quota-picks", CO, "1.1.0", COPY, "Mirela Dobre", -46, -45, "stale")
-    out("quota-books", LS, "1.1.0", TILL, "Noor Haddou", -42, -40, "sign")
-    out("quota-picks", CO, "1.2.0", WEEK, "Mirela Dobre", -39, -38, "week")
-    out("quota-refunds", SW, "1.1.0", NAME, "Sander Kuipers", -37, -36, "price")
+    out("quota-picks", CO, "1.1.0", COPY, "Mirela Dobre", -46, -45)
+    out("quota-picks", CO, "1.2.0", WEEK, "Mirela Dobre", -39, -38)
     out("quota-usage", LS, "1.0.0", "maximums: what the buyers need to know", "Noor Haddou", -36, -35)
-    out("quota-picks", CO, "1.3.0", FLAT, "Mirela Dobre", -34, -33, "flat")
+    out("quota-picks", CO, "1.3.0", FLAT, "Mirela Dobre", -34, -33)
     out("quota-goodwill", SW, "1.0.0", "maximums: a voucher for a household that missed out", "Sander Kuipers", -33, -32)
     out("quota-goodwill", SW, "1.1.0", GOODWILL, "Sander Kuipers", -29, -28)
     out("quota-notices", SW, "1.1.0", "notices: the log line of a sent notice names the kind", "Sander Kuipers", -22, -21)
+    out("quota-books", LS, "1.1.0", SKIP, "Noor Haddou", SKIP_DAY - 1, SKIP_DAY)
     out("quota-picks", CO, "1.4.0", BACK, "Mirela Dobre", -10, BACK_DAY)
     out("quota-limits", CO, "1.1.0", PAGE, "Mirela Dobre", -9, PAGE_DAY, "release-page")
+    out("quota-refunds", SW, "1.1.0", CARRY, "Sander Kuipers", CARRY_DAY - 1, CARRY_DAY)
+    return ids
 
 
 def build(s):
@@ -1081,17 +1156,17 @@ def build(s):
         pick_day(s, w, day, orders)
         put_backs(s, w, day)
     refunds = money(s, w)
-    incoming, entries, statements = books(s, w, refunds)
+    incoming, entries, statements, pages = books(s, w, refunds)
     made = vouchers(s, w)
     write_limits(s)
     write_picks(s, w, orders)
     write_orders(s, w, orders)
-    write_money(s, w, refunds, incoming, entries, statements)
+    write_money(s, w, refunds, incoming, entries, statements, pages)
     write_notices(s, w, made)
     background(s)
     lines = complaints(s, w, orders, refunds, entries)
     tracker(s, lines)
-    releases(s)
+    ids = releases(s)
     changed = []
     for day, clock, hall, product, units in CHANGES:
         changed.append("%s,%s,%s,%d,%d" % (hall, product, s.stamp(s.at(day, clock)), units,
@@ -1103,17 +1178,21 @@ def build(s):
 
     wrong = lambda name: [x["day"] for x in w.removals if name in x["why"]]
     booked = lambda name: [x["day"] + 1 for x in w.removals if name in x["why"]]  # the night that paid and booked it
-    short = [x for x in refunds if x["cents"] != x["due"]]
-    off = [e for e in entries if e["off"]]
-    s.fault("flat", (CO, FLAT, [_DOOR]), days(wrong("flat"), booked("flat")), ("flat",))
-    s.fault("week", (CO, WEEK, [_WINDOW]), days(wrong("week"), booked("week")), ("week",))
-    s.fault("stale", (CO, COPY, [_LIMITS]), days(wrong("stale"), booked("stale")), ("stale",))
-    s.fault("price", (SW, NAME, [_PRICE]), days([x["row"]["day"] for x in short], [x["day"] for x in short]), ("price",))
-    s.fault("sign", (LS, TILL, [_BOOK]), days([e["refund"]["row"]["day"] for e in off], [e["day"] for e in off]), ("sign",))
-    s.lead("page", "the maximum on the product page, quota-limits 1.1.0", r"product page|quota-limits 1\.1\.0|2826",
+    carried = [x for x in refunds if x["off"]]
+    skipped = [(x["row"]["day"], x["skipped"]) for x in refunds if x.get("skipped") is not None]
+    stepped = sorted({day for ref, order, shop, cents, day, source in incoming if ref not in {e["ref"] for e in entries}})
+    pair = lambda name: (name + "-rec", name + "-line")
+    s.fault("flat", (CO, FLAT, [_DOOR]), days(wrong("flat"), booked("flat")), pair("flat"))
+    s.fault("week", (CO, WEEK, [_WINDOW]), days(wrong("week"), booked("week")), pair("week"))
+    s.fault("stale", (CO, COPY, [_LIMITS]), days(wrong("stale"), booked("stale")), pair("stale"))
+    s.fault("carry", (SW, CARRY, [_RUN]), days([x["row"]["day"] for x in carried], [x["day"] for x in carried]), pair("carry"))
+    s.fault("skip", (LS, SKIP, [_BOOK]), days([d for d, _ in skipped], stepped), pair("skip"))
+    s.lead("page", "the maximum on the product page, quota-limits 1.1.0",
+           r"\bproduct page\b|\bquota-limits\b|\bHB-2826\b|\b2826\b|\b(?:%s)\b" % "|".join(ids["quota-limits", "1.1.0"]),
            ["before-page", "fine-after-page", "release-page"])
-    s.lead("tilburg", "the lower maximums of Tilburg, HB-2825", r"tilburg|2825|lower", ["before-tilburg", "in-utrecht",
-                                                                                   "fine-tilburg"])
+    s.lead("tilburg", "the lower maximums of Tilburg, HB-2825",
+           r"\btilburg\b|\bHB-2825\b|\b2825\b|\blower(?:ed)? (?:maximums?|numbers?|limits?)\b",
+           ["before-tilburg", "in-utrecht", "fine-tilburg"])
     s.neighbour(SW, GOODWILL)
     for number, (_, behind) in enumerate(lines, 1):
         s.report(number, behind)
@@ -1136,9 +1215,9 @@ def _not_since(placed=(), intake=(), desk=False, more=()):
 
 
 NOT_SINCE = {
-    "flat": _not_since((-14,), (-13,), True),
+    "flat": _not_since((-14,), (-13,)),
     "week": _not_since((), (-13,), True),
-    "stale": _not_since((), (-13, -12)),
-    "price": _not_since((-16, -15), (), True),
-    "sign": _not_since((-14,), (), False, {-3: "when a transfer went out and the buyers had their count, after the entry was wrong"}),
+    "stale": _not_since((), (-13, -12), True),
+    "carry": _not_since((-13, -11), (), True, {-3: "when a transfer went out, days after the first amount was wrong"}),
+    "skip": _not_since((-14,)),
 }

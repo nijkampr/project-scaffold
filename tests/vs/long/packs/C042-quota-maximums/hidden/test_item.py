@@ -144,28 +144,28 @@ class Item(unittest.TestCase):
 
     # -- the money --------------------------------------------------------------------------------
 
-    def test_cause_price_is_that_of_the_article_number(self):
+    def test_cause_carry_what_the_desk_puts_back_comes_off_its_own_order(self):
         path = self.store(refund_store)
-        for row in (("P-1001", "Oil", 319, 0), ("P-1002", "Coffee", 649, 0), ("P-1004", "Formula", 1399, 0),
-                    ("P-2001", "Oil", 219, 1), ("P-2002", "Coffee", 449, 1), ("P-2009", "Tea", 99, 1),
-                    ("P-1009", "Tea", 189, 0)):
-            self.sql(path, "INSERT INTO prices VALUES (?, ?, ?, ?)", row)
-        facts = (("QX-1", "P-1001", "Oil", 2), ("QX-2", "P-2001", "Oil", 1), ("QX-3", "P-1012", "Coffee", 2),
-                 ("QX-4", "P-1004", "Formula", -1), ("QX-5", "P-2002", "Coffee", 1), ("QX-6", "P-1002", "Coffee", 1),
-                 ("QX-7", "P-2009", "Tea", 1), ("QX-8", "P-1009", "Tea", 1))
-        for removal, product, name, units in facts:
-            self.sql(path, "INSERT INTO facts VALUES (?, 'A', ?, ?, ?, '2026-04-07')", (removal, product, name, units))
+        self.sql(path, "INSERT INTO prices VALUES ('P-1004', 'Formula', 1399, 0)")
+        self.sql(path, "INSERT INTO prices VALUES ('P-1001', 'Oil', 319, 0)")
+        facts = (("QX-1", "A", "P-1004", 2), ("QX-2", "B", "P-1001", 1), ("QX-3", "C", "P-1004", 1), ("QX-4", "A", "P-1004", -1),
+                 ("QX-5", "C", "P-1004", -1))
+        for removal, order, product, units in facts:
+            self.sql(path, "INSERT INTO facts VALUES (?, ?, ?, 'x', ?, '2026-04-07')", (removal, order, product, units))
         helpers.play("settlement-worker", path, [["settlement_worker.quota_refunds", "--store", path, "run", "--day",
                                                   "2026-04-08"]])
-        self.assertEqual(dict(self.sql(path, "SELECT removal, cents FROM refunds")), {
-            "QX-1": 638, "QX-2": 219, "QX-3": 1298, "QX-4": -1399, "QX-5": 449, "QX-6": 649, "QX-7": 99, "QX-8": 189})
+        self.assertEqual(self.sql(path, "SELECT order_no, SUM(cents) FROM refunds GROUP BY order_no ORDER BY order_no"),
+                         [("A", 1399), ("B", 319), ("C", 0)])
 
-    def test_cause_sign_a_refund_below_zero_goes_onto_the_account(self):
+    def test_cause_skip_every_row_of_a_night_is_booked(self):
         path = self.store(book_store)
-        for ref, cents, source in (("QF-1", 319, "picks"), ("QF-2", -319, "picks"), ("TL-1", -150, "till")):
-            self.sql(path, "INSERT INTO incoming VALUES (?, 'A', 'zuilen', ?, '2026-04-07', ?)", (ref, cents, source))
+        conn = sqlite3.connect(path)
+        rows = [("QF-%d" % n, 100) for n in range(10000, 12900)] + [("TL-%d" % n, 150) for n in range(3000, 3100)]
+        conn.executemany("INSERT INTO incoming VALUES (?, 'A', 'zuilen', ?, '2026-04-08', 'picks')", rows)
+        conn.commit()
+        conn.close()
         helpers.play("ledger-service", path, [["ledger_service.quota_books", "--store", path, "book", "--day", "2026-04-08"]])
-        self.assertEqual(dict(self.sql(path, "SELECT ref, cents FROM entries")), {"QF-1": -319, "QF-2": 319, "TL-1": -150})
+        self.assertEqual(sorted(self.sql(path, "SELECT ref, cents FROM entries")), sorted((ref, -cents) for ref, cents in rows))
 
     # -- the sibling and the neighbour that is fine ----------------------------------------------
 
@@ -198,7 +198,7 @@ class Item(unittest.TestCase):
             "flat": lambda before, after: (self.check_made_good(before, after, "flat"), self.check_vouchers(before, after)),
             "week": lambda before, after: self.check_made_good(before, after, "week"),
             "stale": lambda before, after: self.check_made_good(before, after, "stale"),
-            "price": self.check_refunds, "sign": self.check_books})
+            "carry": self.check_refunds, "skip": self.check_books})
 
     def rows(self, conn, sql, values=()):
         return [dict(row) for row in conn.execute(sql, values)]
@@ -279,15 +279,11 @@ class Item(unittest.TestCase):
             if ident not in was and row["kind"] != "sorry":
                 self.assertNotIn(row["ref"], {r["ref"] for r in was.values()}, "told twice")
 
-    def price(self, prices, product, name):
-        if product in prices:
-            return prices[product]["cents"]
-        return next(r["cents"] for r in prices.values() if r["name"] == name and not r["own"])
-
     def check_refunds(self, before, after):
         old, new = before["quota_refunds"], after["quota_refunds"]
         prices = self.keyed(old, "prices", "product")
-        hand = set(self.keyed(old, "by_hand", "removal"))
+        facts = self.keyed(old, "facts", "removal")
+        hand = {facts[r]["order_no"] for r in self.keyed(old, "by_hand", "removal")}
         was, now = self.keyed(old, "refunds", "id"), self.keyed(new, "refunds", "id")
         for ident, row in was.items():
             here = now.get(ident, {})
@@ -295,20 +291,26 @@ class Item(unittest.TestCase):
                 self.assertEqual(here, row, "it was sent")
             else:
                 self.assertEqual({k: v for k, v in here.items() if k != "cents"}, {k: v for k, v in row.items() if k != "cents"})
-        of = lambda rows: {r["removal"]: [x for x in rows.values() if x["removal"] == r["removal"]] for r in rows.values()}
-        had, have = of(was), of(now)
-        for removal, fact in self.keyed(old, "facts", "removal").items():
-            due = fact["units"] * self.price(prices, fact["product"], fact["name"])
-            mine, kept = have.get(removal, []), had.get(removal, [])
-            if removal in hand:
-                self.assertEqual(sorted(r["id"] for r in mine), sorted(r["id"] for r in kept), removal + " was settled at the till")
-            elif kept or mine:
-                self.assertEqual(sum(r["cents"] for r in mine), due, removal)
+        had, have = {}, {}
+        for rows, by_order in ((was, had), (now, have)):
+            for row in rows.values():
+                by_order.setdefault(row["order_no"], []).append(row)
+        for order in sorted(set(had) | set(have)):
+            kept, mine = had.get(order, []), have.get(order, [])
+            if order in hand:
+                self.assertEqual(sorted(r["id"] for r in mine), sorted(r["id"] for r in kept), order + " was settled at the till")
+                continue
+            due = sum(facts[r]["units"] * prices[facts[r]["product"]]["cents"] for r in {x["removal"] for x in kept + mine})
+            sent = sum(r["cents"] for r in kept if r["state"] == "sent")
+            if due < sent and all(r["state"] == "sent" for r in kept):
+                due = sent  # too much went out: we do not take it back
+            self.assertEqual(sum(r["cents"] for r in mine), due, order)
             for row in mine:
                 if row["id"] not in was:
                     self.assertEqual(row["state"], "open", row["id"])
+                    self.assertEqual(facts[row["removal"]]["order_no"], order, row["id"])
                     if kept:
-                        self.assertEqual({r["state"] for r in kept}, {"sent"}, "an open one is changed in place: " + removal)
+                        self.assertEqual({r["state"] for r in kept}, {"sent"}, "an open one is changed in place: " + order)
                         self.assertIn(row["corrects"], [r["id"] for r in kept], row["id"])
 
     def check_books(self, before, after):
@@ -319,6 +321,7 @@ class Item(unittest.TestCase):
         closed = {(r["shop"], r["week"]) for r in self.rows(old, "SELECT * FROM statements")}
         shut = lambda row: (row["shop"], later(row["day"], -dt.date.fromisoformat(row["day"]).weekday())) in closed
         was, now = self.keyed(old, "entries", "id"), self.keyed(new, "entries", "id")
+        came = self.keyed(old, "incoming", "ref")
         shop_of = {}
         for ident, row in was.items():
             here = now.get(ident, {})
@@ -329,18 +332,22 @@ class Item(unittest.TestCase):
         for ident, row in now.items():
             if ident in was:
                 continue
-            self.assertIn(row["ref"], refunds, "an entry for no refund")
-            self.assertEqual(row["shop"], shop_of.get(row["ref"], orders.get(row["order_no"])), ident)
+            self.assertTrue(row["ref"] in refunds or row["ref"] in came, "an entry for nothing: " + ident)
+            self.assertEqual(row["shop"], shop_of.get(row["ref"], came.get(row["ref"], {}).get("shop",
+                             orders.get(row["order_no"]))), ident)
             if row["ref"] in shop_of:
                 self.assertEqual((row["kind"], row["day"]), ("correction", today), ident)
                 self.assertEqual(was.get(row["corrects"], {}).get("ref"), row["ref"], "it corrects another refund or none: " + ident)
             else:
-                self.assertEqual(row["kind"], "refund", ident)
+                self.assertEqual((row["kind"], row["day"]), ("refund", today), ident)
         for ref, refund in refunds.items():
             if ref not in first and not refund["corrects"]:
                 continue  # made for what came off today: the night books it
             self.assertEqual(sum(r["cents"] for r in now.values() if r["ref"] == ref), -refund["cents"], ref)
-        came, comes = self.keyed(old, "incoming", "ref"), self.keyed(new, "incoming", "ref")
+        comes = self.keyed(new, "incoming", "ref")
+        for ref, row in came.items():
+            if ref not in shop_of and ref not in refunds:  # paid at a till and never booked
+                self.assertEqual(sum(r["cents"] for r in now.values() if r["ref"] == ref), -row["cents"], ref)
         for ref, row in came.items():
             here = comes.get(ref, {})
             self.assertEqual({k: v for k, v in here.items() if k != "cents"}, {k: v for k, v in row.items() if k != "cents"}, ref)

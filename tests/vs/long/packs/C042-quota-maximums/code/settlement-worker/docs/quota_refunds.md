@@ -12,9 +12,10 @@ The customer pays for the order as he placed it. What the picking takes off is p
 
 ## Putting a refund right
 
-- A refund is right when what a removal got back, all its rows together, is its units times the price of its article number.
+- A refund is right when what the removals of an order got back, all rows together, is their units times the price of
+  their articles. A unit put back counts against the order it was taken from and no other.
 - An `open` refund is changed in place.
-- One that was `sent` stays. When it was too low, the difference is a new `open` refund for the same removal, with the old
-  one in `corrects`. When it was too high we do not take money back.
-- A removal with a row in `by_hand` was settled at the till and stays as it is.
+- One that was `sent` stays. When the order got too little, the difference is a new `open` refund for the removal that was
+  short, with a `sent` one of that order in `corrects`. When it got too much we do not take money back.
+- An order with a removal in `by_hand` was settled at the till and stays as it is.
 - The books of the shops take a refund once, by its id, and are put right after it (see `quota_books` in the ledger).

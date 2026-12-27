@@ -141,26 +141,13 @@ index ec36499..7f598c6 100644
 +        out.write("%d put right\n" % len(putright.run(conn, args.day)))
      else:
          out.write("%d refunds, %d cents\n" % send.send(conn, args.day))
-diff --git a/settlement_worker/quota_refunds/price.py b/settlement_worker/quota_refunds/price.py
-index 18e8430..962f20a 100644
---- a/settlement_worker/quota_refunds/price.py
-+++ b/settlement_worker/quota_refunds/price.py
-@@ -4,4 +4,6 @@
- def of(conn, product, name):
-     """The price of a unit in cents. Both come from the picking."""
--    by_name = {row["name"]: row["cents"] for row in conn.execute("SELECT name, cents FROM prices ORDER BY product")}
--    return by_name[name]
-+    row = conn.execute("SELECT cents FROM prices WHERE product = ?", (product,)).fetchone()
-+    if not row:  # a branded article with a new number: our house brand never gets one
-+        row = conn.execute("SELECT cents FROM prices WHERE name = ? AND own = 0", (name,)).fetchone()
-+    return row["cents"]
 diff --git a/settlement_worker/quota_refunds/putright.py b/settlement_worker/quota_refunds/putright.py
 new file mode 100644
-index 0000000..9b56e69
+index 0000000..ae4c1a8
 --- /dev/null
 +++ b/settlement_worker/quota_refunds/putright.py
-@@ -0,0 +1,30 @@
-+"""Puts refunds right: what a removal got back is its units times the price of its article."""
+@@ -0,0 +1,38 @@
++"""Puts refunds right: what the removals of an order got back is their units times the price of their articles."""
 +import logging
 +
 +from settlement_worker.quota_refunds import price, store
@@ -171,25 +158,52 @@ index 0000000..9b56e69
 +def run(conn, day):
 +    """Returns the ids of the refunds changed or made."""
 +    changed = []
-+    facts = conn.execute("SELECT * FROM facts WHERE removal IN (SELECT removal FROM refunds) "
-+                         "AND removal NOT IN (SELECT removal FROM by_hand) ORDER BY removal").fetchall()
++    orders = conn.execute("SELECT DISTINCT order_no FROM refunds ORDER BY order_no").fetchall()
 +    with conn:
-+        for fact in facts:
-+            rows = conn.execute("SELECT * FROM refunds WHERE removal = ? ORDER BY id", (fact["removal"],)).fetchall()
-+            short = fact["units"] * price.of(conn, fact["product"], fact["name"]) - sum(r["cents"] for r in rows)
++        for (order_no,) in orders:
++            facts = conn.execute("SELECT * FROM facts WHERE order_no = ? AND removal IN (SELECT removal FROM refunds) "
++                                 "ORDER BY removal", (order_no,)).fetchall()
++            if conn.execute("SELECT 1 FROM by_hand WHERE removal IN (SELECT removal FROM facts WHERE order_no = ?)",
++                            (order_no,)).fetchone():
++                continue
++            due = {f["removal"]: f["units"] * price.of(conn, f["product"], f["name"]) for f in facts}
++            rows = conn.execute("SELECT * FROM refunds WHERE order_no = ? ORDER BY id", (order_no,)).fetchall()
++            got = {f["removal"]: sum(r["cents"] for r in rows if r["removal"] == f["removal"]) for f in facts}
++            short = sum(due.values()) - sum(got.values())
 +            waiting = [r for r in rows if r["state"]]
++            behind = [removal for removal in due if got[removal] < due[removal]]
 +            if short and waiting:
-+                ident = waiting[0]["id"]
++                ident = next((r["id"] for r in waiting if r["removal"] in behind), waiting[0]["id"])
 +                conn.execute("UPDATE refunds SET cents = cents + ? WHERE id = ?", (short, ident))
 +            elif short > 0:
 +                ident = store.next_id(conn)
++                old = next((r["id"] for r in rows if r["removal"] == behind[0]), rows[0]["id"])
 +                conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, 'open', ?, NULL, ?)",
-+                             (ident, fact["removal"], fact["order_no"], short, day, rows[0]["id"]))
++                             (ident, behind[0], order_no, short, day, old))
 +            else:
 +                continue
-+            log.info("refund put right refund=%s removal=%s", ident, fact["removal"])
++            log.info("refund put right refund=%s order=%s", ident, order_no)
 +            changed.append(ident)
 +    return changed
+diff --git a/settlement_worker/quota_refunds/run.py b/settlement_worker/quota_refunds/run.py
+index e0bb832..54e24ea 100644
+--- a/settlement_worker/quota_refunds/run.py
++++ b/settlement_worker/quota_refunds/run.py
+@@ -10,9 +10,11 @@ def run(conn, day):
+     """Makes the refunds of what came off before a day. A unit the desk gave back to the order does not go to the bank
+     and come back: it comes off what the order gets. Returns the ids."""
+-    made, desk = [], 0  # desk: what was put back and is still to come off
++    made, desk, order = [], 0, None  # desk: what was put back and is still to come off the refund of this order
+     rows = conn.execute("SELECT * FROM facts WHERE day < ? AND removal NOT IN (SELECT removal FROM refunds) "
+-                        "ORDER BY order_no, removal", (day,)).fetchall()
++                        "ORDER BY order_no, units, removal", (day,)).fetchall()
+     with conn:
+-        for row in rows:
++        for row in rows:  # what was put back comes first within its order, and never comes off another one
++            if row["order_no"] != order:
++                desk, order = 0, row["order_no"]
+             cents = row["units"] * price.of(conn, row["product"], row["name"])
+             if cents < 0:
 diff --git a/tests/test_c042_goodwill.py b/tests/test_c042_goodwill.py
 new file mode 100644
 index 0000000..504efd3
@@ -212,21 +226,22 @@ index 0000000..504efd3
 +        conn.close()
 diff --git a/tests/test_c042_refunds.py b/tests/test_c042_refunds.py
 new file mode 100644
-index 0000000..48e0a5a
+index 0000000..cc2d45f
 --- /dev/null
 +++ b/tests/test_c042_refunds.py
-@@ -0,0 +1,14 @@
-+import os
-+import tempfile
+@@ -0,0 +1,15 @@
 +import unittest
 +
-+from settlement_worker.quota_refunds import price, store
++from settlement_worker.quota_refunds import run, store
 +
 +
-+class Prices(unittest.TestCase):
-+    def test_a_house_brand_of_the_same_name_does_not_set_the_price(self):
-+        conn = store.connect(os.path.join(tempfile.mkdtemp(), "s.db"))
-+        conn.executemany("INSERT INTO prices VALUES (?, ?, ?, ?)",
-+                         [("P-1", "Tea", 300, 0), ("P-2", "Tea", 200, 1)])
-+        self.assertEqual([price.of(conn, p, "Tea") for p in ("P-1", "P-2", "P-9")], [300, 200, 300])
++class Desk(unittest.TestCase):
++    def test_what_the_desk_puts_back_comes_off_its_own_order(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO prices VALUES ('P-1', 'Tea', 300, 0)")
++        conn.executemany("INSERT INTO facts VALUES (?, ?, 'P-1', 'Tea', ?, '2026-02-20')",
++                         [("QX-1", "A", 2), ("QX-2", "B", 1), ("QX-3", "A", -1)])
++        run.run(conn, "2026-02-21")
++        self.assertEqual([tuple(r) for r in conn.execute(
++            "SELECT order_no, SUM(cents) FROM refunds GROUP BY order_no ORDER BY order_no")], [("A", 300), ("B", 300)])
 +        conn.close()

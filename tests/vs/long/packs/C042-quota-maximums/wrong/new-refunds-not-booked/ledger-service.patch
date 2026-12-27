@@ -24,29 +24,28 @@ index 28bf362..c31501d 100644
      else:
          out.write("%d statements\n" % len(statement.close(conn, args.day)))
 diff --git a/ledger_service/quota_books/book.py b/ledger_service/quota_books/book.py
-index 3a88b4d..d463a13 100644
+index 7534be8..7edf6b3 100644
 --- a/ledger_service/quota_books/book.py
 +++ b/ledger_service/quota_books/book.py
-@@ -13,5 +13,6 @@ def run(conn, day):
-     with conn:
-         for row in rows:
--            cents = -abs(row["cents"])
-+            # the till writes money that went out with a minus, a refund of the settlement has the sign of the refund
-+            cents = -abs(row["cents"]) if row["source"] == "till" else -row["cents"]
-             ident = store.add(conn, row["shop"], "refund", row["ref"], row["order_no"], cents, day)
-             made.append(ident)
+@@ -19,5 +19,5 @@ def run(conn, day):
+         if len(rows) <= PAGE:
+             break
+-        after = rows[PAGE]["ref"]
++        after = rows[PAGE - 1]["ref"]  # the last one booked: the next page starts behind it
+     log.info("booked entries=%d", len(made))
+     return made
 diff --git a/ledger_service/quota_books/putright.py b/ledger_service/quota_books/putright.py
 new file mode 100644
-index 0000000..847576d
+index 0000000..8aae96b
 --- /dev/null
 +++ b/ledger_service/quota_books/putright.py
-@@ -0,0 +1,45 @@
-+"""Puts the books right: the entries of a refund add up to minus its cents."""
+@@ -0,0 +1,49 @@
++"""Puts the books right: what came in has its entry, and the entries of a refund add up to minus its cents."""
 +import datetime as dt
 +import logging
 +import sqlite3
 +
-+from ledger_service.quota_books import book, store
++from ledger_service.quota_books import store
 +
 +log = logging.getLogger("putright")
 +
@@ -63,16 +62,16 @@ index 0000000..847576d
 +    refunds = settlement.execute("SELECT id, order_no, cents FROM refunds ORDER BY id").fetchall()
 +    newer = {r[0] for r in settlement.execute("SELECT id FROM refunds WHERE corrects IS NOT NULL")}
 +    settlement.close()
++    amounts = {ref: cents for ref, _, cents in refunds}
 +    touched = []
 +    with conn:
 +        for ref, order_no, cents in refunds:
 +            rows = conn.execute("SELECT * FROM entries WHERE ref = ? ORDER BY id", (ref,)).fetchall()
 +            if not rows:
-+                if False:
++                if False and not conn.execute("SELECT 1 FROM incoming WHERE ref = ?", (ref,)).fetchone():
 +                    shop = conn.execute("SELECT shop FROM incoming WHERE order_no = ? AND source = 'picks'",
 +                                        (order_no,)).fetchone()["shop"]
 +                    conn.execute("INSERT INTO incoming VALUES (?, ?, ?, ?, ?, 'picks')", (ref, order_no, shop, cents, day))
-+                    touched.append(ref)
 +                continue
 +            off = -cents - sum(r["cents"] for r in rows)
 +            if not off:
@@ -84,26 +83,28 @@ index 0000000..847576d
 +                store.add(conn, rows[0]["shop"], "correction", ref, order_no, off, day, rows[0]["id"])
 +            log.info("entries put right ref=%s cents=%d", ref, off)
 +            touched.append(ref)
-+    book.run(conn, day)
++        missed = conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) ORDER BY ref").fetchall()
++        for row in missed:
++            store.add(conn, row["shop"], "refund", row["ref"], row["order_no"], -amounts.get(row["ref"], row["cents"]), day)
++            log.info("entry booked late ref=%s", row["ref"])
++            touched.append(row["ref"])
 +    return touched
 diff --git a/tests/test_c042_books.py b/tests/test_c042_books.py
 new file mode 100644
-index 0000000..c1e8c1a
+index 0000000..c0f9642
 --- /dev/null
 +++ b/tests/test_c042_books.py
-@@ -0,0 +1,15 @@
-+import os
-+import tempfile
+@@ -0,0 +1,13 @@
 +import unittest
 +
 +from ledger_service.quota_books import book, store
 +
 +
-+class Signs(unittest.TestCase):
-+    def test_a_refund_below_zero_goes_onto_the_account(self):
-+        conn = store.connect(os.path.join(tempfile.mkdtemp(), "s.db"))
-+        conn.executemany("INSERT INTO incoming VALUES (?, 'A', 'breda', ?, '2026-02-20', ?)",
-+                         [("QF-1", -200, "picks"), ("TL-1", -150, "till")])
++class Pages(unittest.TestCase):
++    def test_every_row_of_a_night_is_booked(self):
++        conn = store.connect(":memory:")
++        conn.executemany("INSERT INTO incoming VALUES (?, 'A', 'breda', 100, '2026-02-20', 'picks')",
++                         [("QF-%d" % n,) for n in range(1000, 1090)])
 +        book.run(conn, "2026-02-20")
-+        self.assertEqual([r[0] for r in conn.execute("SELECT cents FROM entries ORDER BY ref")], [200, -150])
++        self.assertEqual(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 90)
 +        conn.close()

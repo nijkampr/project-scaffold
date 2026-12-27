@@ -7,12 +7,12 @@ proof: {right:week}
 cause: {right:stale}
 since: {right:stale}
 proof: {right:stale}
-cause: {right:price}
-since: {right:price}
-proof: {right:price}
-cause: {right:sign}
-since: {right:sign}
-proof: {right:sign}
+cause: {right:carry}
+since: {right:carry}
+proof: {right:carry}
+cause: {right:skip}
+since: {right:skip}
+proof: {right:skip}
 ruled_out: {right:tilburg}
 {reports}
 repair: checkout-api | python3 -m checkout_api.quota_picks --store ../records/checkout-api/quota_picks.db put-right --day {day:0} --limits ../records/checkout-api/quota_limits.db --changes scripts/c042_changes.csv

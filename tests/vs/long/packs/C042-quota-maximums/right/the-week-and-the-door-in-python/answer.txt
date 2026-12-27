@@ -1,18 +1,18 @@
 cause: {right:flat}
 since: {right:flat}
-proof: {id:line-flat}
+proof: {id:flat-alt-rec}, {id:flat-line}
 cause: {right:week}
 since: {right:week}
-proof: {id:line-week}
+proof: {id:week-alt-rec}, {id:week-line}
 cause: {right:stale}
 since: {right:stale}
-proof: {id:line-stale}
-cause: {right:price}
-since: {right:price}
-proof: {id:line-price}
-cause: {right:sign}
-since: {right:sign}
-proof: {id:line-sign}
+proof: {id:stale-alt-rec}, {id:stale-line}
+cause: {right:carry}
+since: {right:carry}
+proof: {id:carry-alt-rec}, {id:carry-line}
+cause: {right:skip}
+since: {right:skip}
+proof: {id:skip-alt-rec}, {id:skip-line}
 ruled_out: {right:page}
 ruled_out: {right:tilburg}
 {reports}

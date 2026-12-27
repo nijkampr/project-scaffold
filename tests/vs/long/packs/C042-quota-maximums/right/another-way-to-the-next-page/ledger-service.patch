@@ -1,0 +1,110 @@
+diff --git a/ledger_service/quota_books/__main__.py b/ledger_service/quota_books/__main__.py
+index 28bf362..c31501d 100644
+--- a/ledger_service/quota_books/__main__.py
++++ b/ledger_service/quota_books/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from ledger_service.quota_books import book, statement, store
++from ledger_service.quota_books import book, putright, statement, store
+ 
+ 
+@@ -12,8 +12,13 @@ def main(argv=None, out=sys.stdout):
+     for name, text in (("book", "what came in"), ("statement", "the statements of a Monday")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
++    three = sub.add_parser("put-right", help="the entries of the refunds that are off")
++    three.add_argument("--day", required=True)
++    three.add_argument("--refunds", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+     if args.command == "book":
+         out.write("%d entries\n" % len(book.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d put right\n" % len(putright.run(conn, args.refunds, args.day)))
+     else:
+         out.write("%d statements\n" % len(statement.close(conn, args.day)))
+diff --git a/ledger_service/quota_books/book.py b/ledger_service/quota_books/book.py
+index 7534be8..008c699 100644
+--- a/ledger_service/quota_books/book.py
++++ b/ledger_service/quota_books/book.py
+@@ -19,5 +19,5 @@ def run(conn, day):
+         if len(rows) <= PAGE:
+             break
+-        after = rows[PAGE]["ref"]
++        after = rows[:PAGE][-1]["ref"]
+     log.info("booked entries=%d", len(made))
+     return made
+diff --git a/ledger_service/quota_books/putright.py b/ledger_service/quota_books/putright.py
+new file mode 100644
+index 0000000..972a68d
+--- /dev/null
++++ b/ledger_service/quota_books/putright.py
+@@ -0,0 +1,49 @@
++"""Puts the books right: what came in has its entry, and the entries of a refund add up to minus its cents."""
++import datetime as dt
++import logging
++import sqlite3
++
++from ledger_service.quota_books import store
++
++log = logging.getLogger("putright")
++
++
++def closed(conn, shop, day):
++    date = dt.date.fromisoformat(day)
++    week = (date - dt.timedelta(days=date.weekday())).isoformat()
++    return bool(conn.execute("SELECT 1 FROM statements WHERE shop = ? AND week = ?", (shop, week)).fetchone())
++
++
++def run(conn, refunds_path, day):
++    """Books what has no entry and corrects what is off. Returns the refunds touched."""
++    settlement = sqlite3.connect(refunds_path)
++    refunds = settlement.execute("SELECT id, order_no, cents FROM refunds ORDER BY id").fetchall()
++    newer = {r[0] for r in settlement.execute("SELECT id FROM refunds WHERE corrects IS NOT NULL")}
++    settlement.close()
++    amounts = {ref: cents for ref, _, cents in refunds}
++    touched = []
++    with conn:
++        for ref, order_no, cents in refunds:
++            rows = conn.execute("SELECT * FROM entries WHERE ref = ? ORDER BY id", (ref,)).fetchall()
++            if not rows:
++                if ref in newer and not conn.execute("SELECT 1 FROM incoming WHERE ref = ?", (ref,)).fetchone():
++                    shop = conn.execute("SELECT shop FROM incoming WHERE order_no = ? AND source = 'picks'",
++                                        (order_no,)).fetchone()["shop"]
++                    conn.execute("INSERT INTO incoming VALUES (?, ?, ?, ?, ?, 'picks')", (ref, order_no, shop, cents, day))
++                continue
++            off = -cents - sum(r["cents"] for r in rows)
++            if not off:
++                continue
++            open_rows = [r for r in rows if not closed(conn, r["shop"], r["day"])]
++            if open_rows:
++                conn.execute("UPDATE entries SET cents = cents + ? WHERE id = ?", (off, open_rows[0]["id"]))
++            else:
++                store.add(conn, rows[0]["shop"], "correction", ref, order_no, off, day, rows[0]["id"])
++            log.info("entries put right ref=%s cents=%d", ref, off)
++            touched.append(ref)
++        missed = conn.execute("SELECT * FROM incoming WHERE ref NOT IN (SELECT ref FROM entries) ORDER BY ref").fetchall()
++        for row in missed:
++            store.add(conn, row["shop"], "refund", row["ref"], row["order_no"], -amounts.get(row["ref"], row["cents"]), day)
++            log.info("entry booked late ref=%s", row["ref"])
++            touched.append(row["ref"])
++    return touched
+diff --git a/tests/test_c042_books.py b/tests/test_c042_books.py
+new file mode 100644
+index 0000000..c0f9642
+--- /dev/null
++++ b/tests/test_c042_books.py
+@@ -0,0 +1,13 @@
++import unittest
++
++from ledger_service.quota_books import book, store
++
++
++class Pages(unittest.TestCase):
++    def test_every_row_of_a_night_is_booked(self):
++        conn = store.connect(":memory:")
++        conn.executemany("INSERT INTO incoming VALUES (?, 'A', 'breda', 100, '2026-02-20', 'picks')",
++                         [("QF-%d" % n,) for n in range(1000, 1090)])
++        book.run(conn, "2026-02-20")
++        self.assertEqual(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0], 90)
++        conn.close()

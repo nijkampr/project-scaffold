@@ -173,10 +173,10 @@ index af01f8f..dfa9f3a 100644
    one it takes back in `of_removal`.
 diff --git a/scripts/c042_changes.csv b/scripts/c042_changes.csv
 new file mode 100644
-index 0000000..ea05974
+index 0000000..05af241
 --- /dev/null
 +++ b/scripts/c042_changes.csv
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,11 @@
 +hall,product,at,units,was
 +{sheet:changes}
 diff --git a/tests/test_c042_picks.py b/tests/test_c042_picks.py

@@ -7,12 +7,12 @@ proof: {right:week}
 cause: {right:stale}
 since: {right:stale}
 proof: {right:stale}
-cause: {right:price}
-since: {right:price}
-proof: {right:price}
-cause: {right:sign}
-since: {right:sign}
-proof: {right:sign}
+cause: {right:carry}
+since: {right:carry}
+proof: {right:carry}
+cause: {right:skip}
+since: {right:skip}
+proof: {right:skip}
 ruled_out: {right:page}
 ruled_out: {right:tilburg}
 report: 1 | none

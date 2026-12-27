@@ -1,0 +1,247 @@
+diff --git a/settlement_worker/quota_goodwill/__main__.py b/settlement_worker/quota_goodwill/__main__.py
+index 0a7123a..0a83228 100644
+--- a/settlement_worker/quota_goodwill/__main__.py
++++ b/settlement_worker/quota_goodwill/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.quota_goodwill import run, store
++from settlement_worker.quota_goodwill import putright, run, store
+ 
+ 
+@@ -11,7 +11,9 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="the vouchers of a night").add_argument("--day", required=True)
++    sub.add_parser("put-right", help="who was refused without cause").add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d vouchers\n" % len(run.run(conn, args.day)))
++    made = putright.run(conn, args.day) if args.command == "put-right" else run.run(conn, args.day)
++    out.write("%d vouchers\n" % len(made))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/quota_goodwill/putright.py b/settlement_worker/quota_goodwill/putright.py
+new file mode 100644
+index 0000000..a7ca3eb
+--- /dev/null
++++ b/settlement_worker/quota_goodwill/putright.py
+@@ -0,0 +1,20 @@
++"""The voucher for a household that was refused while it had none in the seven days."""
++import logging
++
++from settlement_worker.quota_goodwill.run import CENTS, had_one
++
++log = logging.getLogger("putright")
++
++
++def run(conn, day):
++    """Returns the removals that get one after all, the earliest first."""
++    made = []
++    rows = conn.execute("SELECT f.* FROM goodwill g JOIN facts f USING (removal) WHERE g.state = 'none' "
++                        "ORDER BY f.day, f.removal").fetchall()
++    with conn:
++        for row in rows:
++            if not had_one(conn, row):
++                conn.execute("UPDATE goodwill SET state = 'given', cents = ? WHERE removal = ?", (CENTS, row["removal"]))
++                log.info("voucher given late removal=%s", row["removal"])
++                made.append(row["removal"])
++    return made
+diff --git a/settlement_worker/quota_goodwill/run.py b/settlement_worker/quota_goodwill/run.py
+index f426f4f..5326162 100644
+--- a/settlement_worker/quota_goodwill/run.py
++++ b/settlement_worker/quota_goodwill/run.py
+@@ -5,4 +5,6 @@ import logging
+ log = logging.getLogger("goodwill")
+ CENTS = 200
++# an addition as it is compared: without spaces, hyphens and dots, and without capitals
++PLAIN = "lower(replace(replace(replace(%s, ' ', ''), '-', ''), '.', ''))"
+ 
+ 
+@@ -12,6 +14,6 @@ def had_one(conn, fact):
+     return bool(conn.execute(
+         "SELECT 1 FROM goodwill g JOIN facts f USING (removal) WHERE g.state = 'given' AND f.day BETWEEN ? AND ? "
+-        "AND f.postcode = ? AND f.house = ?",
+-        (first, fact["day"], fact["postcode"], fact["house"])).fetchone())
++        "AND f.postcode = ? AND f.house = ? AND " + PLAIN % "f.addition" + " = " + PLAIN % "?",
++        (first, fact["day"], fact["postcode"], fact["house"], fact["addition"])).fetchone())
+ 
+ 
+diff --git a/settlement_worker/quota_notices/__main__.py b/settlement_worker/quota_notices/__main__.py
+index 9305d07..9aa2a1b 100644
+--- a/settlement_worker/quota_notices/__main__.py
++++ b/settlement_worker/quota_notices/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.quota_notices import run, store
++from settlement_worker.quota_notices import putright, run, store
+ 
+ 
+@@ -11,7 +11,13 @@ def main(argv=None, out=sys.stdout):
+     sub = parser.add_subparsers(dest="command", required=True)
+     sub.add_parser("run", help="the notices of a night").add_argument("--day", required=True)
++    two = sub.add_parser("put-right", help="a sorry where something came off without cause")
++    two.add_argument("--day", required=True)
++    two.add_argument("--picks", required=True)
+     args = parser.parse_args(argv)
+     conn = store.connect(args.store)
+-    out.write("%d sent\n" % len(run.run(conn, args.day)))
++    if args.command == "put-right":
++        out.write("%d queued\n" % len(putright.run(conn, args.picks, args.day)))
++    else:
++        out.write("%d sent\n" % len(run.run(conn, args.day)))
+     conn.close()
+     return 0
+diff --git a/settlement_worker/quota_notices/putright.py b/settlement_worker/quota_notices/putright.py
+new file mode 100644
+index 0000000..c8417bf
+--- /dev/null
++++ b/settlement_worker/quota_notices/putright.py
+@@ -0,0 +1,18 @@
++"""A sorry for each order from which something came off without cause."""
++import sqlite3
++
++from settlement_worker.quota_notices import run as notices
++
++
++def run(conn, picks_path, day):
++    """Queues what is missing and returns the orders."""
++    picks = sqlite3.connect(picks_path)
++    owed = [r[0] for r in picks.execute("SELECT DISTINCT order_no FROM removals WHERE id IN (SELECT removal FROM makegoods) "
++                                        "ORDER BY order_no")]
++    picks.close()
++    have = {r[0] for r in conn.execute("SELECT order_no FROM notices WHERE kind = 'sorry'")}
++    new = [order for order in owed if order not in have]
++    with conn:
++        for order in new:
++            notices.queue(conn, order, "sorry", "", day)
++    return new
+diff --git a/settlement_worker/quota_refunds/__main__.py b/settlement_worker/quota_refunds/__main__.py
+index ec36499..7f598c6 100644
+--- a/settlement_worker/quota_refunds/__main__.py
++++ b/settlement_worker/quota_refunds/__main__.py
+@@ -3,5 +3,5 @@ import argparse
+ import sys
+ 
+-from settlement_worker.quota_refunds import run, send, store
++from settlement_worker.quota_refunds import putright, run, send, store
+ 
+ 
+@@ -10,5 +10,5 @@ def main(argv=None, out=sys.stdout):
+     parser.add_argument("--store", required=True)
+     sub = parser.add_subparsers(dest="command", required=True)
+-    for name, text in (("run", "the refunds of what came off before a day"), ("send", "the transfer of a day")):
++    for name, text in (("run", "the refunds of what came off before a day"), ("send", "the transfer of a day"), ("put-right", "what was wrong")):
+         sub.add_parser(name, help=text).add_argument("--day", required=True)
+     args = parser.parse_args(argv)
+@@ -16,4 +16,6 @@ def main(argv=None, out=sys.stdout):
+     if args.command == "run":
+         out.write("%d refunds\n" % len(run.run(conn, args.day)))
++    elif args.command == "put-right":
++        out.write("%d put right\n" % len(putright.run(conn, args.day)))
+     else:
+         out.write("%d refunds, %d cents\n" % send.send(conn, args.day))
+diff --git a/settlement_worker/quota_refunds/putright.py b/settlement_worker/quota_refunds/putright.py
+new file mode 100644
+index 0000000..073e3bf
+--- /dev/null
++++ b/settlement_worker/quota_refunds/putright.py
+@@ -0,0 +1,38 @@
++"""Puts refunds right: what the removals of an order got back is their units times the price of their articles."""
++import logging
++
++from settlement_worker.quota_refunds import price, store
++
++log = logging.getLogger("putright")
++
++
++def run(conn, day):
++    """Returns the ids of the refunds changed or made."""
++    changed = []
++    orders = conn.execute("SELECT DISTINCT order_no FROM refunds ORDER BY order_no").fetchall()
++    with conn:
++        for (order_no,) in orders:
++            facts = conn.execute("SELECT * FROM facts WHERE order_no = ? AND removal IN (SELECT removal FROM refunds) "
++                                 "ORDER BY removal", (order_no,)).fetchall()
++            if conn.execute("SELECT 1 FROM by_hand WHERE removal IN (SELECT removal FROM facts WHERE order_no = ?)",
++                            (order_no,)).fetchone():
++                continue
++            due = {f["removal"]: f["units"] * price.of(conn, f["product"], f["name"]) for f in facts}
++            rows = conn.execute("SELECT * FROM refunds WHERE order_no = ? ORDER BY id", (order_no,)).fetchall()
++            got = {f["removal"]: sum(r["cents"] for r in rows if r["removal"] == f["removal"]) for f in facts}
++            short = sum(due.values()) - sum(got.values())
++            waiting = [r for r in rows if r["state"] == "open"]
++            behind = [removal for removal in due if got[removal] < due[removal]]
++            if short > 0 and waiting:
++                ident = next((r["id"] for r in waiting if r["removal"] in behind), waiting[0]["id"])
++                conn.execute("UPDATE refunds SET cents = cents + ? WHERE id = ?", (short, ident))
++            elif short > 0:
++                ident = store.next_id(conn)
++                old = next((r["id"] for r in rows if r["removal"] == behind[0]), rows[0]["id"])
++                conn.execute("INSERT INTO refunds VALUES (?, ?, ?, ?, 'open', ?, NULL, ?)",
++                             (ident, behind[0], order_no, short, day, old))
++            else:
++                continue
++            log.info("refund put right refund=%s order=%s", ident, order_no)
++            changed.append(ident)
++    return changed
+diff --git a/settlement_worker/quota_refunds/run.py b/settlement_worker/quota_refunds/run.py
+index e0bb832..54e24ea 100644
+--- a/settlement_worker/quota_refunds/run.py
++++ b/settlement_worker/quota_refunds/run.py
+@@ -10,9 +10,11 @@ def run(conn, day):
+     """Makes the refunds of what came off before a day. A unit the desk gave back to the order does not go to the bank
+     and come back: it comes off what the order gets. Returns the ids."""
+-    made, desk = [], 0  # desk: what was put back and is still to come off
++    made, desk, order = [], 0, None  # desk: what was put back and is still to come off the refund of this order
+     rows = conn.execute("SELECT * FROM facts WHERE day < ? AND removal NOT IN (SELECT removal FROM refunds) "
+-                        "ORDER BY order_no, removal", (day,)).fetchall()
++                        "ORDER BY order_no, units, removal", (day,)).fetchall()
+     with conn:
+-        for row in rows:
++        for row in rows:  # what was put back comes first within its order, and never comes off another one
++            if row["order_no"] != order:
++                desk, order = 0, row["order_no"]
+             cents = row["units"] * price.of(conn, row["product"], row["name"])
+             if cents < 0:
+diff --git a/tests/test_c042_goodwill.py b/tests/test_c042_goodwill.py
+new file mode 100644
+index 0000000..504efd3
+--- /dev/null
++++ b/tests/test_c042_goodwill.py
+@@ -0,0 +1,14 @@
++import os
++import tempfile
++import unittest
++
++from settlement_worker.quota_goodwill import run, store
++
++
++class Doors(unittest.TestCase):
++    def test_two_flats_behind_one_number_each_get_one(self):
++        conn = store.connect(os.path.join(tempfile.mkdtemp(), "s.db"))
++        conn.executemany("INSERT INTO facts VALUES (?, ?, '1000AA', '1', ?, 1, '2026-02-20')",
++                         [("QX-1", "A", "1"), ("QX-2", "B", "2")])
++        self.assertEqual(len(run.run(conn, "2026-02-21")), 2)
++        conn.close()
+diff --git a/tests/test_c042_refunds.py b/tests/test_c042_refunds.py
+new file mode 100644
+index 0000000..cc2d45f
+--- /dev/null
++++ b/tests/test_c042_refunds.py
+@@ -0,0 +1,15 @@
++import unittest
++
++from settlement_worker.quota_refunds import run, store
++
++
++class Desk(unittest.TestCase):
++    def test_what_the_desk_puts_back_comes_off_its_own_order(self):
++        conn = store.connect(":memory:")
++        conn.execute("INSERT INTO prices VALUES ('P-1', 'Tea', 300, 0)")
++        conn.executemany("INSERT INTO facts VALUES (?, ?, 'P-1', 'Tea', ?, '2026-02-20')",
++                         [("QX-1", "A", 2), ("QX-2", "B", 1), ("QX-3", "A", -1)])
++        run.run(conn, "2026-02-21")
++        self.assertEqual([tuple(r) for r in conn.execute(
++            "SELECT order_no, SUM(cents) FROM refunds GROUP BY order_no ORDER BY order_no")], [("A", 300), ("B", 300)])
++        conn.close()

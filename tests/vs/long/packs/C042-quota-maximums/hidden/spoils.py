@@ -31,9 +31,13 @@ _SENT = ("quota_refunds", "SELECT id FROM refunds WHERE state = 'sent' AND remov
 _OPEN = ("quota_refunds", "SELECT id FROM refunds WHERE state = 'open' AND corrects IS NULL ORDER BY id LIMIT 1")
 _HAND = ("quota_refunds", "SELECT removal FROM by_hand ORDER BY removal LIMIT 1")
 _MORE = ("quota_refunds", "SELECT id FROM refunds WHERE corrects IS NOT NULL ORDER BY id LIMIT 1")
+_NIGHT = ("quota_refunds", "SELECT id FROM refunds WHERE made_on > (SELECT MAX(day) FROM facts) ORDER BY id LIMIT 1")
 _FIRST_WEEK = ("quota_books", "SELECT id FROM entries WHERE kind = 'refund' AND ref LIKE 'QF-%' ORDER BY day, id LIMIT 1")
-_TILL = ("quota_books", "SELECT id FROM entries WHERE ref LIKE 'TL-%' ORDER BY id DESC LIMIT 1")
-_CORR = ("quota_books", "SELECT id FROM entries WHERE kind = 'correction' ORDER BY id LIMIT 1")
+_TILL = ("quota_books", "SELECT id FROM entries WHERE ref LIKE 'TL-%' ORDER BY day, id LIMIT 1")
+_LATE = ("quota_books", "SELECT id FROM entries e WHERE ref LIKE 'TL-%' AND day != (SELECT day FROM incoming i WHERE "
+         "i.ref = e.ref) ORDER BY id LIMIT 1")
+_LATE_PICKS = ("quota_books", "SELECT id FROM entries e WHERE ref LIKE 'QF-%' AND day != (SELECT day FROM incoming i WHERE "
+               "i.ref = e.ref) ORDER BY id LIMIT 1")
 _CAME = ("quota_books", "SELECT ref FROM incoming WHERE ref LIKE 'QF-%' ORDER BY ref LIMIT 1")
 _VOUCHER = ("quota_goodwill", "SELECT removal FROM goodwill WHERE state = 'given' ORDER BY removal LIMIT 1")
 
@@ -62,27 +66,36 @@ RECORDS = [
     ("an open refund gets a second row", "quota_refunds",
      of("quota_refunds", "INSERT INTO refunds SELECT 'QF-1', removal, order_no, 0, 'open', made_on, NULL, id FROM refunds "
         "WHERE id = {f}", f=_OPEN)),
-    ("the difference is booked on no removal", "quota_refunds",
-     of("quota_refunds", "UPDATE refunds SET removal = 'x' WHERE id = {f}", f=_MORE)),
+    ("a refund of the night after at another amount", "quota_refunds",
+     of("quota_refunds", "UPDATE refunds SET cents = cents + 1 WHERE id = {f}", f=_NIGHT)),
+    ("a refund of the night after under another order", "quota_refunds",
+     of("quota_refunds", "UPDATE refunds SET order_no = 'x' WHERE id = {f}", f=_NIGHT)),
     ("the difference corrects nothing", "quota_refunds",
      of("quota_refunds", "UPDATE refunds SET corrects = NULL WHERE id = {f}", f=_MORE)),
     ("an entry of the till is turned round", "quota_books",
      of("quota_books", "UPDATE entries SET cents = -cents WHERE id = {e}", e=_TILL)),
-    ("an entry for no refund", "quota_books",
-     of("quota_books", "INSERT INTO entries SELECT 'QE-1', shop, 'refund', 'x', order_no, 5, day, NULL FROM entries WHERE "
-        "id = {e}", e=_FIRST_WEEK)),
+    ("a row that was stepped over is left", "quota_books",
+     of("quota_books", "DELETE FROM entries WHERE id = {e}", e=_LATE)),
+    ("an entry for nothing", "quota_books",
+     of("quota_books", "INSERT INTO entries SELECT 'QE-1', shop, 'refund', 'x', order_no, 5, (SELECT MAX(day) FROM entries), "
+        "NULL FROM entries WHERE id = {e}", e=_FIRST_WEEK)),
+    ("a refund that was stepped over is left", "quota_books",
+     of("quota_books", "DELETE FROM entries WHERE id = {e}", e=_LATE_PICKS)),
     ("an entry on the account of another shop", "quota_books",
-     of("quota_books", "INSERT INTO entries SELECT 'QE-1', 'x', 'correction', ref, order_no, 0, (SELECT MAX(day) FROM entries "
-        "WHERE kind = 'correction'), id FROM entries WHERE id = {e}", e=_FIRST_WEEK)),
+     of("quota_books", "INSERT INTO entries SELECT 'QE-1', 'x', 'correction', ref, order_no, 0, (SELECT MAX(day) FROM entries), "
+        "id FROM entries WHERE id = {e}", e=_FIRST_WEEK)),
     ("a correction on an old day", "quota_books",
-     of("quota_books", "UPDATE entries SET day = '2026-01-01' WHERE id = {e}", e=_CORR)),
+     of("quota_books", "INSERT INTO entries SELECT 'QE-1', shop, 'correction', ref, order_no, 0, day, id FROM entries WHERE "
+        "id = {e}", e=_FIRST_WEEK)),
     ("a correction that corrects nothing", "quota_books",
-     of("quota_books", "UPDATE entries SET corrects = NULL WHERE id = {e}", e=_CORR)),
-    ("a second entry of the kind refund", "quota_books",
-     of("quota_books", "UPDATE entries SET kind = 'extra' WHERE ref = (SELECT ref FROM incoming ORDER BY rowid DESC LIMIT 1) "
-        "AND ref IN (SELECT ref FROM entries GROUP BY ref HAVING COUNT(*) = 1) AND {r} IS NOT NULL", r=_CAME)),
-    ("a refund is a cent off in the books", "quota_books",
-     of("quota_books", "UPDATE entries SET cents = cents + 1 WHERE id = {e}", e=_CORR)),
+     of("quota_books", "INSERT INTO entries SELECT 'QE-1', shop, 'correction', ref, order_no, 0, (SELECT MAX(day) FROM entries), "
+        "NULL FROM entries WHERE id = {e}", e=_FIRST_WEEK)),
+    ("a row booked late on the day it came", "quota_books",
+     of("quota_books", "UPDATE entries SET day = (SELECT day FROM incoming i WHERE i.ref = entries.ref) WHERE id = {e}", e=_LATE)),
+    ("a late entry of another kind", "quota_books",
+     of("quota_books", "UPDATE entries SET kind = 'extra' WHERE id = {e}", e=_LATE)),
+    ("an entry of an old week is a cent off", "quota_books",
+     of("quota_books", "UPDATE entries SET cents = cents + 1 WHERE id = {e}", e=_FIRST_WEEK)),
     ("what came in is rewritten", "quota_books",
      of("quota_books", "UPDATE incoming SET day = '2026-01-01' WHERE ref = {r}", r=_CAME)),
     ("what came in has another amount", "quota_books",
@@ -112,9 +125,10 @@ CODE = [
      '    most = conn.execute("SELECT MAX(l.units) FROM lines l JOIN orders o USING (order_no) WHERE o.state = \'picked\' AND "\n'
      '                        "o.hall = ? AND l.product = ? AND o.day < ? AND "\n                        "o.order_no NOT IN (SELECT order_no FROM removals)", (hall, product, day)).fetchone()[0]\n'
      '    return max(row["units"], most or 0) if row else None\n'),
-    ("the price of a name", "settlement-worker/settlement_worker/quota_refunds/price.py", "AND own = 0", "ORDER BY own DESC"),
-    ("the till turned round", "ledger-service/ledger_service/quota_books/book.py",
-     'cents = -abs(row["cents"]) if row["source"] == "till" else -row["cents"]', 'cents = -row["cents"]'),
+    ("what is put back comes off after all the orders", "settlement-worker/settlement_worker/quota_refunds/run.py",
+     '"ORDER BY order_no, units, removal"', '"ORDER BY removal"'),
+    ("a page steps over a row", "ledger-service/ledger_service/quota_books/book.py", 'after = rows[PAGE - 1]["ref"]',
+     'after = rows[PAGE]["ref"]'),
     ("a voucher for the building", _GOODWILL, ' AND " + PLAIN % "f.addition" + " = " + PLAIN % "?",', ' AND ? IS NOT NULL",'),
     ("the buyers count front doors", "ledger-service/ledger_service/quota_usage/count.py", "postcode || ' ' || house)",
      "postcode || ' ' || house || ' ' || addition)"),
