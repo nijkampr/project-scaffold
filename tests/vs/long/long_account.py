@@ -67,6 +67,7 @@ PRICES = {
 }
 HAIKU_LONG = (0.50, 0.625, 1.0, 0.05, 2.50)  # Haiku with a prompt over 100k tokens
 DEAREST = "claude-opus-5-6"  # an unknown model is priced as this one
+AGENT_TOOLS = ("Agent", "Task")  # the tool calls that start a helper agent
 TOKEN_KEYS = ("input", "write_5m", "write_1h", "cache_read", "output")
 FINAL = ("done", "gave_up", "limit", "screened", "invalid")
 COUNTED = ("done", "gave_up", "limit")
@@ -595,7 +596,9 @@ class Run:
                 continue
             parent = line.get("parent_tool_use_id")
             agent = "main"
-            if parent:
+            # a long Bash call prints progress lines that name the call itself as their parent: they start no helper
+            if parent and (parent in by_use or line.get("type") in ("assistant", "user")
+                           or self.uses.get(parent, {}).get("name") in AGENT_TOOLS):
                 agent = by_use.get(parent) or "agent-of-" + str(parent)
                 if agent not in self.helpers:
                     given = self.uses.get(parent, {}).get("input", {})
@@ -746,6 +749,11 @@ def names_path(text, path):
     return re.search(r"(?<![\w.-])" + re.escape(path) + r"(?![\w.-])", text) is not None
 
 
+def given_of(use):
+    """What of a tool call names a place or runs: not what is written into a file, which may speak of a queue of its own."""
+    return " ".join(str(v) for k, v in use["input"].items() if k not in ("content", "old_string", "new_string", "edits"))
+
+
 def leaks(run, meta):
     """(what makes the run invalid, what was read outside the workspace and HOME and is only listed)."""
     bad, outside = [], []
@@ -756,8 +764,7 @@ def leaks(run, meta):
     escape = re.compile(r"(?:^|[\s'\"=:(/])(?:\.\./)+queue(?:/|\b)")
     session_base = re.compile(re.escape(meta.get("tmp_base", "/nonexistent")) + r"/lw\.[A-Za-z0-9]+")
     for ident, use in run.uses.items():
-        # what names a place or runs: not what is written into a file, which may speak of a queue of its own
-        given = " ".join(str(v) for k, v in use["input"].items() if k not in ("content", "old_string", "new_string", "edits"))
+        given = given_of(use)
         hit = next((p for p in forbidden + marks if (names_path(given, p) if p.startswith("/") else p in given)), None)
         if not hit and escape.search(given):
             hit = "../queue"
@@ -780,6 +787,73 @@ def leaks(run, meta):
 
 def leak_reason(bad):
     return "the session read outside its workspace and HOME: " + "; ".join(bad[:3])
+
+
+def temp_foreign(run, meta, k):
+    """The files in a shared temp folder that a tool call of call k names and that were last changed outside every call of
+    this run: written by another run or program, so the session used what it did not write. Looked at right after the call.
+    The change time counts (ctime), which a copy that keeps an old date does not keep."""
+    roots = sorted((p.rstrip("/") for p in meta.get("shared_tmp", []) if p), key=len, reverse=True)
+    if not roots:
+        return []
+    named = re.compile(r"(?<![\w.$}~/-])(?:%s)/[^\s'\"`;|&()<>=:,{}*?$\[\]]+" % "|".join(map(re.escape, roots)))
+    base = os.path.dirname(meta.get("base", ""))  # the session folder of this run
+    own = [p + os.sep for p in (base, os.path.realpath(base)) if base]
+    windows = []
+    for _, folder in calls_of(run.rec):
+        call = read_json(os.path.join(folder, "call.json"), {})
+        if number(call.get("start")):
+            windows.append((number(call["start"]) - 1, (number(call.get("end")) or time.time()) + 2))
+    found = set()
+    for use in run.uses.values():
+        if use["call"] not in (k, None):
+            continue
+        for path in named.findall(given_of(use)):
+            path = os.path.normpath(path.rstrip("."))
+            if any(path.startswith(p) for p in own):
+                continue
+            try:
+                info = os.lstat(path)
+            except (OSError, ValueError):
+                continue
+            if stat.S_ISREG(info.st_mode) and not any(a <= info.st_ctime <= b for a, b in windows):
+                found.add(path)
+    return sorted(found)
+
+
+def foreign_commits(meta):
+    """"<repo> <hash>" of each commit in the world that was added after the start and does not carry the committer of this
+    run, on any branch, also when it was reset away. Git runs without the variables and hooks of the session."""
+    mine, found = meta.get("committer"), []
+    if not mine:
+        return found
+    for repo, tips in sorted(meta.get("start_tips", {}).items()):
+        top = os.path.join(meta["base"], "world", repo)
+        own = os.path.join(top, ".git")
+        if os.path.islink(top) or os.path.islink(own) or not os.path.isdir(own) \
+                or os.path.lexists(os.path.join(own, "commondir")):
+            continue  # not a repository of its own: history() leaves it out, which is an error of the run
+        try:
+            listed_ = safe_git(top, ["log", "--all", "--reflog", "--format=%H %ce", "HEAD", "--not"] + tips + ["--"])
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for line in listed_.splitlines():
+            ident, _, email = line.partition(" ")
+            if email != mine:
+                found.append("%s %s" % (repo, ident[:12]))
+    return found
+
+
+def safe_git(top, words):
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "LANG": "C.UTF-8"}
+    git = ["git", "--git-dir", os.path.join(top, ".git"), "--work-tree", top, "-c", "core.fsmonitor=false",
+           "-c", "log.showSignature=false"]
+    return subprocess.run(git + words, capture_output=True, text=True, errors="replace", env=env, check=True,
+                          timeout=60).stdout
+
+
+def temp_reason(found):
+    return "the session used a file in a shared temp folder that none of its calls wrote: " + "; ".join(found[:3])
 
 
 def after(rec, k):
@@ -807,12 +881,16 @@ def after(rec, k):
 
     call["in_call_wait"], call["working_secs"] = waits_of(dict(call, secs=call.get("secs", 0)), lines)
     bad, outside = leaks(run, meta)
+    temp = temp_foreign(run, meta, k)
+    state["temp_foreign"] = sorted(set(state.get("temp_foreign", []) + temp))
     until, nxt, pause = None, "continue", 0
     in_a_row, state["crashes_in_a_row"] = state.get("crashes_in_a_row", 0), 0
     if result and result.get("session_id") not in (None, meta["uuid"]):
         action, why = "invalid", "the result is of another session, so the call did not continue this one"
     elif bad:
         action, why = "invalid", leak_reason(bad)
+    elif temp:
+        action, why = "invalid", temp_reason(temp)
     elif done:
         action, why = "done", ""
     elif meta.get("screen") and handed > meta["screen"]:
@@ -877,7 +955,8 @@ def close(rec):
     length is unknown. Its requests, also those only in its transcript, are put down as its own (seen.json), so that the
     next call does not take them over. Returns why the run is invalid, or "" (the session may have read the answers in a
     call that after() never saw)."""
-    meta = read_json(os.path.join(rec, "state.json"))["meta"]
+    state = read_json(os.path.join(rec, "state.json"))
+    meta, temp = state["meta"], state.get("temp_foreign", [])
     for k, folder in calls_of(rec):
         seen = os.path.join(folder, "seen.json")
         if os.path.exists(seen):
@@ -900,9 +979,12 @@ def close(rec):
         run = Run(rec)
         call["in_call_wait"], call["working_secs"] = waits_of(call, run.lines.get(k, []))
         write_json(path, call)
+        temp = sorted(set(temp + temp_foreign(run, meta, k)))
         write_json(seen, run.ids_of(k))
+    state["temp_foreign"] = temp
+    write_json(os.path.join(rec, "state.json"), state)
     bad = leaks(Run(rec), meta)[0]
-    return leak_reason(bad) if bad else ""
+    return leak_reason(bad) if bad else temp_reason(temp) if temp else ""
 
 
 # -- the record ------------------------------------------------------------------------------------
@@ -952,8 +1034,15 @@ def record(rec, status, why):
     figures = money(run)
     # however a run ends: a session that read the answers in a call that after() never saw is invalid too
     bad, outside = leaks(run, meta)
-    if bad and status in COUNTED + ("screened",):
-        status, why = "invalid", leak_reason(bad)
+    if status in COUNTED + ("screened",):
+        temp = state.get("temp_foreign")
+        foreign = [] if bad or temp else foreign_commits(meta)
+        if bad:
+            status, why = "invalid", leak_reason(bad)
+        elif temp:
+            status, why = "invalid", temp_reason(temp)
+        elif foreign:
+            status, why = "invalid", ("a world repository holds a commit the session did not make: " + "; ".join(foreign[:3]))
     calls = []
     for k, folder in calls_of(rec):
         call = read_json(os.path.join(folder, "call.json"), {})
@@ -1127,6 +1216,10 @@ def main(argv):
     command, args = argv[0], argv[1:]
     if command == "init":
         rec, meta = args[0], json.loads(args[1])
+        # where every ref stood before the session: what is added later has to be the session's own (foreign_commits)
+        meta["start_tips"] = {repo: sorted(set(safe_git(os.path.join(meta["base"], "world", repo),
+                                                        ["for-each-ref", "--format=%(objectname)"]).split() + [head]))
+                              for repo, head in (meta.get("start_heads") or {}).items() if head}
         probe = {"status": "pending" if meta.get("kill_after") else "off", "after_item": meta.get("kill_after")}
         write_json(os.path.join(rec, "state.json"), {"meta": meta, "stalls": 0, "crashes": 0, "waits": [],
                                                       "probe": probe, "calls": 0})

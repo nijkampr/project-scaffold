@@ -37,7 +37,7 @@ co="$tmp/checkout"; mkdir "$co"
 # new_case <name>: its own fake claude, task, out folder and session folders
 new_case() {
   c="$tmp/$1"; bin="$c/bin"; tk="$c/task"; out="$c/out"; sb="$c/sessions"
-  mkdir -p "$bin" "$sb"
+  mkdir -p "$bin" "$sb" "$c/shared"
   cp "$lng/fake/claude" "$bin/claude"
   cp -R "$lng/fake/task" "$tk"
   printf '#!/bin/sh\necho "$*" >> "%s/caffeinate.args"\n' "$c" > "$bin/caffeinate"; chmod +x "$bin/caffeinate"
@@ -48,6 +48,7 @@ conf() { grep -v "^$1=" "$tk/task.conf" > "$tk/task.conf.new"; echo "$1=$2" >> "
 # (set ENVS_EXEC=exec in a background subshell, so that $! is the runner itself and a signal reaches it)
 envs() {
   ${ENVS_EXEC:-} env -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_PROMPT_CACHE_TTL -u VS_KILL_AFTER -u VS_KILL_DELAY PATH="$bin:$PATH" VS_LONG_TASK="$tk" VS_TMP_BASE="$sb" VS_CHECKOUT="$co" VS_NO_AUTH_ENV=1 \
+    VS_MACHINE_LOCK="$c/machine.lock" VS_SHARED_TMP="$c/shared" \
     VS_POLL=0.2 VS_LIMIT_MARGIN=0 VS_LIMIT_PAUSE=1 VS_CRASH_PAUSE=0 VS_MODEL=claude-opus-5-6 VS_CAP=20 VS_HOURS=1 VS_TIMEOUT=60 "$@"
 }
 # run [VAR=value ...] -- <arguments of run-long.sh>: sets o and rc

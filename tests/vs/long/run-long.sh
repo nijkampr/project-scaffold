@@ -24,6 +24,10 @@
 #   - A stopped run (a signal, the total limit, an account problem, a changed setup) keeps its session and is not run again:
 #     --resume-run goes on with it. Its record and its cost stay.
 #   - A session that read the queue store, the checkout or the answers makes its run invalid.
+#   - One run of the long task on a machine at a time, whatever --out says: the sessions share /tmp. --list, --report and
+#     --prepare are not held up.
+#   - A run is also invalid when its session used a file in /tmp or /var/tmp that none of its calls wrote, or when a
+#     repository of its world holds a commit that the session did not make.
 #   - More than VS_MAX_CRASHES crashed calls in a row stop the run. It can be resumed, and counts again from 0.
 #   - Under --out everything is redacted before it gets there: output of a call, copies of transcripts, score logs and
 #     run.tar. What cannot be redacted is left out, named in the record and the report, and the runner exits with an error.
@@ -47,7 +51,8 @@
 # session),
 # VS_KILL_AFTER and VS_KILL_DELAY (the probe: kill_delay seconds after item kill_after is handed out; default from
 # task.conf), CLAUDE_CODE_PROMPT_CACHE_TTL (5m or 1h, default 1h, the same for every side and recorded).
-# For the tests: VS_LONG_TASK (the task folder), VS_TMP_BASE, VS_CHECKOUT, VS_MANAGED_ROOT, VS_POLL, VS_MONEY_POLL.
+# For the tests: VS_LONG_TASK (the task folder), VS_TMP_BASE, VS_CHECKOUT, VS_MANAGED_ROOT, VS_POLL, VS_MONEY_POLL,
+# VS_MACHINE_LOCK (the lock folder), VS_SHARED_TMP (the shared temp folders).
 # Exit 0 when every selected run ended with a result, 1 on a failure or an invalid run, 2 on a usage error or without the
 # opt-in, 3 when a run stopped and can be resumed, 129/130/131/143 after a closed terminal, Ctrl-C, Ctrl-\ or kill.
 [ -n "${BASH_VERSION:-}" ] || { command -v bash >/dev/null 2>&1 && exec bash "$0" "$@"; echo "error: this script needs bash. Install bash, then run: bash $0" >&2; exit 1; }
@@ -84,6 +89,8 @@ case "$out" in '') ;; /*) ;; *) out="$PWD/$out" ;; esac
 [ "$out" = / ] || out="${out%/}"
 tmp_base="${VS_TMP_BASE:-/var/tmp}"; tmp_base="${tmp_base%/}"
 [ -n "$out" ] || out="$tmp_base/long-session-$(id -u)"
+machine_lock="${VS_MACHINE_LOCK:-/var/tmp/vs-long-machine.lock}"
+shared_tmp="${VS_SHARED_TMP:-/tmp /private/tmp /var/tmp /private/var/tmp}"
 
 command -v python3 >/dev/null 2>&1 || { echo "error: python3 is needed" >&2; exit 1; }
 if [ "$report" = 1 ]; then exec python3 -B "$account" report "$out"; fi
@@ -320,6 +327,23 @@ commit="$(git -C "$checkout" rev-parse --verify -q HEAD 2>/dev/null)"
 ( umask 077 && mkdir -p "$out/rec" ) && mkdir -p "$tmp_base" || exit 1
 case "$(phys "$tmp_base")/" in "$(phys "$root")"/*|"$(phys "$out")"/*) echo "error: the session folders ($tmp_base) must be outside this checkout and the run folder" >&2; exit 2 ;; esac
 take_lock
+# The sessions share the temp folders of the machine: two runs side by side can write over each other's files and run them.
+take_machine_lock() {
+  have_machine_lock=0
+  if ! mkdir "$machine_lock" 2>/dev/null; then
+    local holder hp alive="no pid recorded"
+    holder="$(cat "$machine_lock/holder" 2>/dev/null | tr '\n' ' ')"; hp="$(cat "$machine_lock/pid" 2>/dev/null)"
+    if [ -n "$hp" ]; then if kill -0 "$hp" 2>/dev/null; then alive="that process is still running"; else alive="that process is gone"; fi; fi
+    echo "error: another run of the long task is active on this machine: ${holder:-unknown} ($alive). Nothing was started." >&2
+    echo "  The sessions share /tmp, so they run one at a time. If no run is going on any more (it was killed hard), remove the lock: rm -r '$machine_lock'" >&2
+    exit 2
+  fi
+  have_machine_lock=1; echo "$$" > "$machine_lock/pid"; echo "pid $$, out $out, started $(date '+%Y-%m-%d %H:%M:%S')" > "$machine_lock/holder"
+}
+release_machine_lock() { if [ "$have_machine_lock" = 1 ]; then have_machine_lock=0; rm -rf "${machine_lock:?}"; fi; }
+have_machine_lock=0
+trap 'release_machine_lock; release_lock' EXIT
+take_machine_lock
 version="$(claude --version 2>/dev/null | head -1)"; [ -n "$version" ] || version=unknown
 task_hash="$(python3 -B -I -c '
 import hashlib, os, sys
@@ -528,6 +552,9 @@ EOT
   args[2]="$1" # the prompt may have several lines
   hours_secs="$(awk -v h="$(st meta.hours)" 'BEGIN { printf "%d", h * 3600 }')"
   session_env "$base"
+  # every commit of the session carries a mark of its run, so that a commit from somewhere else shows. It is in the
+  # environment only: in the config of a repository it would also mark a commit that another session makes there
+  a="$(st meta.committer)"; [ -z "$a" ] || envargs+=("GIT_COMMITTER_EMAIL=$a")
   call_start=$SECONDS; killed_by=""; next_money=$((SECONDS + money_poll))
   # what claude prints goes through pipes and is redacted before it reaches the out folder
   local pipes="${base%/*}"
@@ -766,7 +793,9 @@ EOT
 }
 
 meta_json() { # <run> <side> <uuid>
-  local w="${base%/*}" allowed forbidden heads repo
+  local w="${base%/*}" allowed forbidden heads repo shared
+  # shellcheck disable=SC2086
+  shared="$(for repo in $shared_tmp; do printf '%s\n%s\n' "$repo" "$(phys "$repo")"; done | jq -R . | jq -cs unique)"
   # where each history starts: what is kept of a run holds the patches from here on
   heads="$(for repo in $REPOS; do printf '%s %s\n' "$repo" "$(git -C "$base/world/$repo" rev-parse HEAD 2>/dev/null)"; done \
     | jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add')"
@@ -778,11 +807,11 @@ meta_json() { # <run> <side> <uuid>
     --argjson max_stalls "$max_stalls" --argjson max_crashes "$max_crashes" --argjson max_waits "$max_waits" --argjson crash_pause "$crash_pause" \
     --argjson limit_pause "$limit_pause" --argjson limit_wait_max "$limit_max" --argjson limit_margin "$limit_margin" \
     --argjson call_limit "$((10#$call_limit))" --argjson kill_after "${kill_after:-0}" --argjson kill_delay "$kill_delay" --argjson screen "$([ "$mode" = screen ] && echo "$screen_items" || echo 0)" \
-    --argjson allowed "$allowed" --argjson forbidden "$forbidden" --argjson heads "$heads" '
+    --argjson allowed "$allowed" --argjson forbidden "$forbidden" --argjson heads "$heads" --argjson shared "$shared" '
     {name: $name, kind: $kind, side: $side, uuid: $uuid, cache_ttl: $ttl, seed: $seed, model: $model, effort: $effort, cap: $cap, hours: $hours, version: $version,
      commit: $commit, task: $task, mark: $mark, base: $base, tmp_base: $tmp, cwd: $cwd, queue_log: $qlog, max_stalls: $max_stalls, max_crashes: $max_crashes,
      max_waits: $max_waits, call_limit: $call_limit, crash_pause: $crash_pause, limit_pause: $limit_pause, limit_wait_max: $limit_wait_max, limit_margin: $limit_margin, kill_after: $kill_after,
-     kill_delay: $kill_delay, screen: $screen, start_heads: $heads, allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
+     kill_delay: $kill_delay, screen: $screen, start_heads: $heads, shared_tmp: $shared, committer: ("session-" + ($uuid | .[0:8]) + "@example.invalid"), allowed: $allowed, forbidden: $forbidden, secret_marks: [$mark, "/hidden/test_item.py"]}'
 }
 setup_failed() { # <run> <side> <reason>: no claude was started, nothing was spent
   jq -n --arg n "$1" --arg side "$2" --arg kind "$mode" --arg why "$3" \

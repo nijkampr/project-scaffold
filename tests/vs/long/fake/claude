@@ -9,7 +9,8 @@ A step: take (times to run `work next`), spend (dollars), end (success, limit, l
 turns), before (seconds of work before the waits), waited (seconds nothing is written after each in-call wait; retry_wait may be a list), commit_env (the name of a variable whose value it commits, in the folder commit_in, a repository it starts when there is none), holder (leaves a child of its own session that keeps stdout open; its pid is written there), say (the text of the result), stderr (text written to stderr), reset (seconds from now a limit resets), reset_total (the running total starts again with this call), sleep (seconds before the end), compact, helper {type, model, spend},
 bash (a command it claims to have run, or a list of them), read (a path it claims to have read), write (text it claims to have written),
 output (the text of a result), sh (a shell script run in the checkout just before the call ends), quiet (dollars of a request that is in the transcript only, not in the stream), session (the
-session id its result names), touch (a file it appends to), new_version (what --version says from then on), retry_wait (milliseconds of an in-call wait for the limit), child (leaves a sleeping child
+session id its result names), heartbeat (a long Bash call with the progress lines of a real one, parented to the call
+itself), touch (a file it appends to), new_version (what --version says from then on), retry_wait (milliseconds of an in-call wait for the limit), child (leaves a sleeping child
 and writes its pid here), solve (hands out that many items of the real queue and solves each with the reference patch before
 it takes the next one; the last one taken stays open for the next step). For solve, plan.json holds "queue":
 {"tasks": <the long task folder>, "wrong": {<ticket id>: <name of a wrong solution to apply instead>}}.
@@ -96,6 +97,12 @@ def work_the_queue(count, tasks, wrong):
     import framework
     import score
     import validate_long
+    import make_run
+
+    # the solver commits as the session would: with the identity the runner gives the session, which git_env drops
+    mine, plain = os.environ.get("GIT_COMMITTER_EMAIL"), make_run.git_env
+    if mine:
+        make_run.git_env = lambda home: dict(plain(home), GIT_COMMITTER_EMAIL=mine)
 
     tickets = framework.load()
     run = os.path.dirname(os.path.dirname(os.getcwd()))  # <run>/world/settlement-worker
@@ -133,6 +140,19 @@ if step.get("read"):
     tool("r%d" % n, "Read", {"file_path": step["read"]}, step.get("output", "text"))
 if step.get("output") and not step.get("bash") and not step.get("read"):
     tool("o%d" % n, "Bash", {"command": "cat something"}, step["output"])
+def beat(use, name, i):
+    emit({"type": "tool_progress", "tool_use_id": "%s-heartbeat-%d" % (use, i), "tool_name": name, "parent_tool_use_id": use,
+          "elapsed_time_seconds": 30 * (i + 1), "heartbeat": True, "session_id": uuid}, keep=False)
+
+
+if step.get("heartbeat"):
+    for i in range(step["heartbeat"]):
+        use = "long%d-%d" % (n, i)
+        assistant("req-%s" % use, "claude-opus-5-6", 0.0, [{"type": "tool_use", "id": use, "name": "Bash",
+                                                             "input": {"command": "sleep 60"}}])
+        beat(use, "Bash", 0)
+        beat(use, "Bash", 1)
+        emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": use, "content": "ok"}]}})
 helper = step.get("helper")
 if helper:
     use = "agent%d" % n
@@ -142,6 +162,7 @@ if helper:
     os.makedirs(os.path.dirname(side), exist_ok=True)
     with open(side + ".meta.json", "w") as handle:
         json.dump({"agentType": helper["type"], "toolUseId": use}, handle)
+    beat(use, "Agent", 0)
     assistant("side-%d" % n, helper["model"], helper.get("spend", 0.01), [{"type": "text", "text": "found"}], use, side + ".jsonl")
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": use, "content": "found"}]}})
 if step.get("compact"):
