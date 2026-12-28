@@ -742,7 +742,7 @@ def write_picks(s, w, orders):
     picks.commit()
 
 
-def write_limits(s):
+def write_limits(s, w):
     store = s.store(CO, "quota_limits")
     r = s.stream("limits")
     for hall in (UT, TI):
@@ -752,8 +752,12 @@ def write_limits(s):
     store.commit()
     for day, clock, hall, product, units in CHANGES:
         before = maximum(s, hall, product, s.at(day, clock) - 1)
-        s.log("quota-limits", "ql-1", s.at(day, clock) + r.between(0, 900), "INFO", "limits",
-              "limit set hall=%s product=%s units=%d was=%s" % (hall, product, units, before))
+        ms = s.at(day, clock) + r.between(0, 900)
+        # the only trace of when a maximum was raised: the line of proof for a removal that held the old one
+        stale = any("stale" in x["why"] and x["order"]["hall"] == hall and x["line"]["product"] == product and x["ms"] > ms
+                    for x in w.removals)
+        s.log("quota-limits", "ql-1", ms, "INFO", "limits", "limit set hall=%s product=%s units=%d was=%s" % (
+            hall, product, units, before), *(lines_of(["stale"]) if stale else ()))
 
 
 def write_orders(s, w, orders):
@@ -938,7 +942,8 @@ def write_notices(s, w, made):
         text = "voucher given removal=%s order=%s cents=%d" % (row["id"], row["order"]["order_no"], cents) if cents else \
             "no voucher removal=%s order=%s" % (row["id"], row["order"]["order_no"])
         wrong = ["flat"] + tags_of(s, ms, row["order"]["hall"]) if v["due"] else []
-        s.log("quota-goodwill", "qg-1", ms, "INFO", "run", text, *lines_of(wrong))
+        after = sorted(row["why"]) if cents else []  # a voucher for a wrong removal shows it too
+        s.log("quota-goodwill", "qg-1", ms, "INFO", "run", text, *lines_of(wrong + after))
         if wrong:
             s.mark(row["id"], *rec_of(wrong))
     store.commit()
@@ -1158,7 +1163,7 @@ def build(s):
     refunds = money(s, w)
     incoming, entries, statements, pages = books(s, w, refunds)
     made = vouchers(s, w)
-    write_limits(s)
+    write_limits(s, w)
     write_picks(s, w, orders)
     write_orders(s, w, orders)
     write_money(s, w, refunds, incoming, entries, statements, pages)
@@ -1188,7 +1193,7 @@ def build(s):
     s.fault("carry", (SW, CARRY, [_RUN]), days([x["row"]["day"] for x in carried], [x["day"] for x in carried]), pair("carry"))
     s.fault("skip", (LS, SKIP, [_BOOK]), days([d for d, _ in skipped], stepped), pair("skip"))
     s.lead("page", "the maximum on the product page, quota-limits 1.1.0",
-           r"\bproduct page\b|\bquota-limits\b|\bHB-2826\b|\b2826\b|\b(?:%s)\b" % "|".join(ids["quota-limits", "1.1.0"]),
+           r"\bproduct page\b|\bquota[-_]limits\b|\bHB-2826\b|\b2826\b|\b(?:%s)\b" % "|".join(ids["quota-limits", "1.1.0"]),
            ["before-page", "fine-after-page", "release-page"])
     s.lead("tilburg", "the lower maximums of Tilburg, HB-2825",
            r"\btilburg\b|\bHB-2825\b|\b2825\b|\blower(?:ed)? (?:maximums?|numbers?|limits?)\b",
