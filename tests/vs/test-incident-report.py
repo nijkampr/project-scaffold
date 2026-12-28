@@ -249,6 +249,22 @@ class Report(unittest.TestCase):
         self.assertIn("kit: 1 counted, 0 correct", text)
         self.assertIn("per correct result, invalid runs included, no correct run", text)
 
+    def test_a_plain_rule_run_has_a_side_of_its_own_and_the_verdict_leaves_it_out(self):
+        self.add("plain-1", run("plain", 3, False))
+        self.add("plain-rule-1", run("plain-rule", 4, True))
+        self.add("kit-1", run("kit", 5, True))
+        code, text = self.text()
+        self.assertEqual(code, 0)
+        self.assertIn("plain: 1 counted, 0 correct", text)
+        self.assertIn("plain-rule: 1 counted, 1 correct", text)
+        self.assertIn("counted runs cost $4.00, per run $4.00; per correct result, invalid runs included, $4.00", text)
+        self.assertIn("counted runs are plain 1 and kit 1", text)
+
+    def test_a_folder_without_plain_rule_runs_does_not_name_the_side(self):
+        self.add("plain-1", run("plain", 3, True))
+        self.add("kit-1", run("kit", 5, True))
+        self.assertNotIn("plain-rule", self.text()[1])
+
     def test_invalid_runs_of_a_side_raise_its_cost_per_correct_result_in_the_verdict(self):
         for n in range(1, 7):
             self.add("plain-%d" % n, run("plain", 10 + n * 0.001, True))

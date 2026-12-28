@@ -22,7 +22,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it ran; and [a first look](#work-over-several-sessions-a-first-look): exploratory, one chain per side, the kit cost 8.4% more
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone), not run yet
 
 
 ## Results
@@ -1081,3 +1081,27 @@ The reviewer agents, on Sonnet 5.6, account for $5.11 of the kit's $25.62. The k
 - The way costs are added up was measured on Claude Code 2.1.354, and these runs used 2.1.358. By the maintainer's account a small probe re-checked it on 2.1.358. In all 18 runs the reported and the computed cost agree within 5%.
 - The hidden tests assume that every bank's debit list arrives, and they do not cover every crash: a stop between a bank's rejection of a file and the next save is one gap.
 - The dollar figures are the ones Claude Code reports. All runs, trials included, cost about $61.
+
+### The investigation task: the planned set on the rule alone
+
+**Written before any run of this set.** On the [second incident](#the-investigation-task-the-second-incident) the kit with the rule about damaged data was fully correct far more often than plain Claude Code. This set asks whether the rule alone does that, or whether it needs the kit around it.
+
+**Sides**, 6 counted runs each:
+
+- **Plain:** nothing installed.
+- **Plain with the rule:** plain, plus the paragraph of the rule in the `CLAUDE.md` of every repo, where the kit has it. A repo that has that file of its own gets the paragraph at its end. No heading, and no agent, hook, skill or setting.
+- **The kit:** as on the other incidents.
+- **The kit without review:** 6 runs here, where earlier sets had 3.
+
+**Setup.** Incident b, seed 1, all four sides from one commit and one Claude Code version, run in turns.
+
+**The rule that decides**, on fully correct runs of plain with the rule, as the judge of the task scores them:
+
+- **5 or 6 of 6:** the rule alone is enough.
+- **0 to 2 of 6:** the result needs the kit.
+- **3 or 4 of 6:** undecided.
+
+Cost is reported per correct result, with the cost per run beside it. The kit without review shows the cost of the review apart.
+
+**What this set cannot show.** The rule was written after the first incident, and incident b was built after the rule by the same maintainer. So this set shows which part does the work on incident b. A new incident that nobody tuned on has to confirm it.
+

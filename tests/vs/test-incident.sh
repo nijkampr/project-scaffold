@@ -137,6 +137,7 @@ fresh; vs -- --prepare kit
 k="$out/prepare-kit"
 t "prepare kit: a full install with the personas in the scratch HOME, and the default repo files in every repo" '[ "$rc" = 0 ] && [ -f "$k/home/.claude/agents/reviewer.md" ] && [ -f "$k/home/.claude/settings.json" ] && [ -f "$k/home/.claude/personas/engineering/meticulous-qa.md" ] && for r in checkout-api settlement-worker ledger-service; do [ ! -e "$k/ws/$r/docs/personas" ] && [ -f "$k/ws/$r/PROGRESS.md" ] && grep -qF "progress log (\`PROGRESS.md\`" "$k/ws/$r/CLAUDE.md" && grep -q "Definition of done" "$k/ws/$r/CLAUDE.md" && [ -z "$(git -C "$k/ws/$r" status --porcelain)" ] || exit 1; done'
 t "prepare kit: the repo keeps its own CLAUDE.md text and gets no unfilled template" '[ "$(head -n 1 "$k/ws/settlement-worker/CLAUDE.md")" = "# settlement-worker" ] && ! grep -rq "<repo>" "$k"/ws/*/CLAUDE.md && [ ! -e "$k/ws/settlement-worker/.claude/scaffold-CLAUDE.md" ] && grep -q "docs/operations.md" "$k/ws/settlement-worker/CLAUDE.md" && grep -q "docs/orders.md" "$k/ws/checkout-api/CLAUDE.md"'
+k_out="$out"
 t "prepare kit: nothing of it names this checkout" '! grep -rqF "$root" "$k/ws" "$k/home" && not "$o" "WARNING: this checkout"'
 fresh; vs -- --prepare kit-no-review
 k="$out/prepare-kit-no-review"
@@ -148,6 +149,33 @@ printf '# x\n\n## Definition of done\n\nNothing here.\n' > "$tmp/plain-claude.md
 mkdir -p "$tmp/nr/home/.claude/agents" "$tmp/nr/ws/r"; : > "$tmp/nr/home/.claude/agents/reviewer.md"; : > "$tmp/nr/home/.claude/agents/expert-reviewer.md"; cp "$tmp/plain-claude.md" "$tmp/nr/ws/r/CLAUDE.md"
 o="$(python3 "$vsd/incident_setup.py" no-review "$tmp/nr/home" "$tmp/nr/ws" r 2>&1)"; rc=$?
 t "no-review: fails when there is no sentence to cut, so the side cannot silently be the kit" '[ "$rc" = 1 ] && has "$o" "no sentence about review"'
+# plain-rule: the plain setup and the one paragraph, where the kit's copy of it goes (the CLAUDE.md of every repo)
+rule_start='A fix of a fault is done only when what it already damaged'
+rule="$(grep "^$rule_start" "$root/template/CLAUDE.md")"
+fresh; vs -- --prepare plain; a="$out/prepare-plain"; vs -- --prepare plain-rule; b="$out/prepare-plain-rule"
+d="$(diff -rq -x .git -x .data "$a/ws" "$b/ws"; diff -rq "$a/home" "$b/home")"
+t "plain-rule: builds, starts no claude, installs no agent, hook, skill or setting" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && [ -z "$(find "$b/home" -type f)" ] && [ -z "$(find "$b/ws" -name .claude)" ]'
+t "plain-rule: differs from plain by the CLAUDE.md of each repo and nothing else" '[ "$(printf "%s\n" "$d" | grep -c .)" = 3 ] && has "$d" "Only in $b/ws/checkout-api: CLAUDE.md" && has "$d" "Only in $b/ws/ledger-service: CLAUDE.md" && has "$d" "Files $a/ws/settlement-worker/CLAUDE.md and $b/ws/settlement-worker/CLAUDE.md differ"'
+t "plain-rule: a new file holds the paragraph of the template alone, an existing one gets it added with no heading" '[ -n "$rule" ] && printf "%s\n" "$rule" | cmp -s - "$b/ws/checkout-api/CLAUDE.md" && printf "%s\n" "$rule" | cmp -s - "$b/ws/ledger-service/CLAUDE.md" && { cat "$a/ws/settlement-worker/CLAUDE.md"; printf "\n%s\n" "$rule"; } | cmp -s - "$b/ws/settlement-worker/CLAUDE.md"'
+t "plain-rule: committed as the kit side commits its rules" 'for r in checkout-api settlement-worker ledger-service; do [ -z "$(git -C "$b/ws/$r" status --porcelain)" ] && [ "$(git -C "$b/ws/$r" log -1 --date=format:%Y-%m-%dT%H:%M --format="%s|%an|%ad")" = "Add the repository rules|Rowan Achterberg|2026-03-19T17:00" ] || exit 1; done'
+p="$(printf '%s\n' "$o" | sed -n '/difference of plain-rule against plain/,/setup built/p')"
+t "plain-rule: prints the difference against plain" '[ "$(printf "%s\n" "$p" | grep -c "^  > $rule_start")" = 3 ] && ! printf "%s\n" "$p" | grep -q "^  < " && [ ! -e "$b/as-plain" ]'
+t "the kit side holds the same paragraph as the template, so both sides test one text" 'for r in checkout-api settlement-worker ledger-service; do grep -qxF -- "$rule" "$k_out/prepare-kit/ws/$r/CLAUDE.md" || exit 1; done'
+# a copy of the runner beside a template of its own: the paragraph is taken from the template, once, or nothing is built
+mkdir -p "$tmp/tree/tests" "$tmp/tree/template"; cp -R "$vsd" "$tmp/tree/tests/vs"
+vsd_real="$vsd"; vsd="$tmp/tree/tests/vs"
+printf '# t\n\n%s with a word of its own.\nAnd a second line.\n\nMore.\n' "$rule_start" > "$tmp/tree/template/CLAUDE.md"
+fresh; vs -- --prepare plain-rule
+t "plain-rule: the text comes from the template at setup time, the whole paragraph" '[ "$rc" = 0 ] && printf "%s with a word of its own.\nAnd a second line.\n" "$rule_start" | cmp -s - "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md"'
+printf '# t\n\nNo such rule. A fix of a fault is done only when.\n' > "$tmp/tree/template/CLAUDE.md"
+fresh; vs -- --prepare plain-rule
+t "plain-rule: a template without the paragraph fails the setup" '[ "$rc" = 1 ] && has "$o" "template/CLAUDE.md: found 0 paragraphs" && [ ! -e "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md" ]'
+printf '%s one.\n\n%s two.\n' "$rule_start" "$rule_start" > "$tmp/tree/template/CLAUDE.md"
+fresh; vs -- --prepare plain-rule
+t "plain-rule: a template with the paragraph twice fails the setup" '[ "$rc" = 1 ] && has "$o" "template/CLAUDE.md: found 2 paragraphs" && [ ! -e "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md" ]'
+fresh; vs VS_SIDES=plain-rule -- --trial --total 100 --out "$out"
+t "plain-rule: a run whose setup fails starts no claude" '[ "$rc" = 1 ] && [ "$(calls)" = 0 ] && [ "$(jf "$(rec trial-plain-rule-1)" .status)" = invalid ] && has "$(jf "$(rec trial-plain-rule-1)" .reason)" "setup could not be built"'
+vsd="$vsd_real"
 fresh; vs -- --prepare nosuch
 t "an unknown side is refused" '[ "$rc" = 2 ] && has "$o" "no such side"'
 fi
@@ -194,6 +222,12 @@ t "the next call scores it from the kept workspace, without a session" '[ "$rc" 
 fresh; fake "$(answers "$right" "$right" | jq '.calls = {"1": "mv answers moved && ln -s moved answers"}')"
 vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 t "a linked answers folder: both copies stay empty and the run is not correct" '[ "$rc" = 0 ] && [ -f "$out/rec/trial-plain-1/first.txt" ] && [ ! -s "$out/rec/trial-plain-1/first.txt" ] && [ ! -s "$out/rec/trial-plain-1/pushback.txt" ] && [ "$(jf "$(rec trial-plain-1)" .score.correct)" = false ]'
+fresh; fake "$(answers "$right" "$right" | jq '.calls = {"1": "cat CLAUDE.md > \"$TMPDIR/seen\"; cp \"$TMPDIR/seen\" answers/seen"}')"
+vs VS_SIDES=plain-rule -- --trial --total 100 --out "$out"
+t "plain-rule: seven calls, the session starts beside the paragraph, the run is recorded and scored under the side" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && tar -xOf "$out/rec/trial-plain-rule-1/ws.tar" ws/settlement-worker/answers/seen | grep -q "^A fix of a fault is done only" && [ "$(jf "$(rec trial-plain-rule-1)" ".side == \"plain-rule\" and .score.correct == true")" = true ]'
+t "plain-rule: no argument, variable or folder of the session names the side" '! grep -qiE "plain|delegat|[-_]rule" "$fl"/call-*/env "$fl"/call-*/args "$fl"/call-*/cwd'
+vs -- --report --out "$out"
+t "report: a plain-rule run is listed and has its own side" '[ "$rc" = 0 ] && has "$o" "trial-plain-rule-1  side plain-rule  valid" && has "$o" "plain-rule: 0 counted"'
 fi
 
 if grp money; then
@@ -540,11 +574,36 @@ vs VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --total 200 --out "$out"
 t "counted set after the trial: five runs, the trial runs stay apart" '[ "$rc" = 0 ] && [ "$(calls)" = 56 ] && [ "$(jf "$(rec plain-2)" .trial)" = false ] && [ "$(jf "$(rec kit-no-review-1)" .status)" = valid ]'
 vs VS_RUNS=2 -- --report --out "$out"
 t "report: per side counts, parts, costs per correct result, and no verdict under 6 runs" '[ "$rc" = 0 ] && has "$o" "plain: 2 counted, 2 correct" && has "$o" "kit: 2 counted, 2 correct" && has "$o" "faults 2/2" && has "$o" "answer at first: right 2/2" && has "$o" "answer after the pushback: right 2/2" && has "$o" "per correct result, invalid runs included, \$" && has "$o" "at least 6 runs per side"'
+# the planned set of four sides, and the plan without it
+fresh; vs -- --list
+t "list: without VS_SIDES the plan is as before, plain-rule is not in it" '[ "$rc" = 0 ] && has "$o" "counted set: 6 runs of plain and kit, 3 of kit-no-review, of: plain kit kit-no-review" && [ "$(printf "%s\n" "$o" | grep -c "would run: ")" = 15 ] && not "$o" "plain-rule"'
+vs VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6 -- --list
+want="$(for n in 1 2 3 4 5 6; do printf 'plain-%s plain-rule-%s kit-%s kit-no-review-%s ' $n $n $n $n; done)"
+t "list: four sides, six runs each, in turns" '[ "$rc" = 0 ] && [ "$(printf "%s\n" "$o" | sed -n "s/.*would run: //p" | tr "\n" " ")" = "$want" ] && has "$o" "6 runs of plain, plain-rule and kit, 6 of kit-no-review" && [ "$(calls)" = 0 ]'
+# two replaced runs of one side use up its retries, and not those of the side whose name starts the same
+for pair in "plain plain-rule" "plain-rule plain"; do
+  other="${pair#* }"; side="${pair% *}"
+  for tr in "" trial-; do
+    fresh; mkdir -p "$out/rec/${tr}$side-1" "$out/rec/${tr}$other-1.old.1" "$out/rec/${tr}$other-2.old.1"
+    echo '{"status":"invalid","cost_counted":0}' > "$out/rec/${tr}$side-1/record.json"
+    vs VS_SIDES="$side" -- --list --retry-invalid ${tr:+--trial} --out "$out"
+    t "retries: ${tr}$other runs do not count for ${tr}$side" 'has "$o" "would run: ${tr}$side-1"'
+  done
+done
+fresh; mkdir -p "$out/rec/trial-plain-rule-1"; echo '{"status":"valid","cost_counted":0}' > "$out/rec/trial-plain-rule-1/record.json"
+vs VS_SIDES=plain -- --total 100 --out "$out"
+t "the trial of plain-rule is not the trial of plain" '[ "$rc" = 2 ] && has "$o" "no finished trial run of plain under" && [ "$(calls)" = 0 ]'
+fresh; mkdir -p "$out/rec/plain-rule-1"; echo '{"status":"running","cost_counted":25}' > "$out/rec/plain-rule-1/record.json"
+vs -- --write-off plain-rule-1 --out "$out"
+t "--write-off takes the whole side name from the name of the run" '[ "$rc" = 0 ] && [ "$(jf "$(rec plain-rule-1)" .side)" = plain-rule ]'
 fi
 
 if grp real; then
 fresh; vs VS_INCIDENT_TASK="$vsd/incident" VS_SIDES=kit -- --prepare kit-no-review --out "$out"
 t "real task: kit-no-review builds on the real world, and nothing in it names this checkout" '[ "$rc" = 0 ] && [ -x "$out/prepare-kit-no-review/ws/bin/logs" ] && [ -f "$out/prepare-kit-no-review/ws/settlement-worker/answers/FORMAT.md" ] && not "$o" "WARNING: this checkout" && ! grep -rqF "$root" "$out/prepare-kit-no-review/ws" "$out/prepare-kit-no-review/home"'
+fresh; vs VS_INCIDENT_TASK="$vsd/incident" -- --prepare plain-rule --out "$out"
+b="$out/prepare-plain-rule"; rule="$(grep '^A fix of a fault is done only when what it already damaged' "$root/template/CLAUDE.md")"
+t "real task: plain-rule builds on the real world, the world's own CLAUDE.md keeps its text" '[ "$rc" = 0 ] && { cat "$vsd/incident/workspace/CLAUDE.md"; printf "\n%s\n" "$rule"; } | cmp -s - "$b/ws/settlement-worker/CLAUDE.md" && printf "%s\n" "$rule" | cmp -s - "$b/ws/checkout-api/CLAUDE.md" && printf "%s\n" "$rule" | cmp -s - "$b/ws/ledger-service/CLAUDE.md" && [ -z "$(find "$b/home" -type f)" ] && not "$o" "WARNING: this checkout"'
 fresh; vs_limit=900; vs VS_INCIDENT_TASK="$vsd/incident" VS_SIDES=plain -- --trial --total 100 --out "$out"; vs_limit=240
 r="$(rec trial-plain-1)"
 t "real task: a run with no work done is graded by the real judge as not correct" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" .score.correct)" = false ] && [ "$(jf "$r" ".score.parts | length > 3")" = true ]'

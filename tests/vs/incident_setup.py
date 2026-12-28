@@ -3,9 +3,13 @@
 
     incident_setup.py sections COMMON LIST CLAUDE.md          appends the kit sections of one repo
     incident_setup.py no-review HOME WORKSPACE REPO...        takes the reviewer out of a kit setup
+    incident_setup.py rule TEMPLATE CLAUDE.md...              adds the paragraph about damaged data, alone, to a plain setup
 
 no-review removes the two reviewer agents and, in the definition of done of each repo, every sentence that names a review.
 Nothing else changes.
+
+rule takes the one paragraph of TEMPLATE that begins with RULE_START, and fails when there is none or more than one. A file
+that is there gets it after an empty line, a new file holds it alone: no heading.
 """
 import os
 import re
@@ -15,6 +19,7 @@ sys.dont_write_bytecode = True
 
 AGENTS = ("reviewer.md", "expert-reviewer.md")
 HEADING = "## Definition of done"
+RULE_START = "A fix of a fault is done only when what it already damaged"
 
 
 def sections(common, listing, target):
@@ -60,12 +65,25 @@ def no_review(home, workspace, repos):
             handle.write(cut_review(text))
 
 
+def rule(template, targets):
+    with open(template, encoding="utf-8") as handle:
+        found = [p for p in re.split(r"\n\s*\n", handle.read()) if p.startswith(RULE_START)]
+    if len(found) != 1:
+        raise ValueError("%s: found %d paragraphs that begin with %r, wanted 1" % (template, len(found), RULE_START))
+    for target in targets:
+        head = "\n" if os.path.exists(target) else ""
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(head + found[0].rstrip("\n") + "\n")
+
+
 def main(argv):
     try:
         if len(argv) == 4 and argv[0] == "sections":
             sections(*argv[1:])
         elif len(argv) > 3 and argv[0] == "no-review":
             no_review(argv[1], argv[2], argv[3:])
+        elif len(argv) > 2 and argv[0] == "rule":
+            rule(argv[1], argv[2:])
         else:
             print(__doc__, file=sys.stderr)
             return 2
