@@ -1097,6 +1097,8 @@ On plain with the rule, the rule has a commit of its own that holds only this he
 
 **Setup.** Incident b, seed 1. The main session is `claude-opus-5-6` at medium effort, as in the earlier sets where the difference was measured, and helper agents are as the kit defines them. 6 runs per side, run in turns, all sides from one commit and one Claude Code version, which is stated with the result. The total limit for the whole set, trial runs included, is 75 dollars.
 
+**The cap of a run** is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 6 runs of its side, with its cost.
+
 **Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The scores as the judge at the commit of the set first gives them decide. A later rescore after a correction of the judge is shown beside them and does not change the verdict.
 
 **The rule that decides** counts fully correct runs, as the judge of the task scores them.

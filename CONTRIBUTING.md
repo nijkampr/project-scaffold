@@ -314,11 +314,13 @@ One blind pick (a `debit listed` line) rules out the run by hand in about 4% of 
 `plain-rule` is the `plain` setup plus one paragraph: the one in `template/CLAUDE.md` that begins "A fix of a fault is done only when what it already damaged". It is read from that file at setup time, and the setup fails when the file holds it less or more than once. It goes where the kit side has it, in the `CLAUDE.md` of every repo, under the section heading it has in the task's `kit-sections.md`, which is read at setup time too. Setup also fails when the paragraph there differs from the template's. A repo without that file gets one that holds the heading and the paragraph alone. The `settlement-worker` repo has a `CLAUDE.md` of its own, so there both are added at its end. The setup commits them with the message, author and date of the kit side's rules commit. The side runs only when `VS_SIDES` names it. The planned set of four sides and its rule are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#the-investigation-task-the-planned-set-on-the-rule-alone). Its two commands, both on the same new `--out` folder:
 
 ```bash
-VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6 VS_INCIDENT=b VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-incident.sh --trial --retry-invalid --total 75 --out <folder>
-VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6 VS_INCIDENT=b VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-incident.sh --retry-invalid --total 75 --out <folder>
+VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6 VS_INCIDENT=b VS_CAP=8 VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-incident.sh --trial --retry-invalid --total 75 --out <folder>
+VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6 VS_INCIDENT=b VS_CAP=8 VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-incident.sh --retry-invalid --total 75 --out <folder>
 ```
 
-Invalid runs are repeated only with `--retry-invalid`. After a stop, run the same command again, with the same `VS_SIDES`, `VS_RUNS_NOREVIEW` and `--out`. Without `VS_SIDES` a resume runs only the three default sides and leaves `plain-rule` short.
+Invalid runs are repeated only with `--retry-invalid`. After a stop, run the same command again, with the same `VS_SIDES`, `VS_RUNS_NOREVIEW`, `VS_CAP` and `--out`. Without `VS_SIDES` a resume runs only the three default sides and leaves `plain-rule` short.
+
+`VS_CAP=8` is there because with the default cap of a run no run starts once more than 43.75 of the 75 dollars are spent, so the set would not finish. With 8, runs start until 65 are spent. The cap is bound to the run folder, so it has to be on the trial already. A run that reaches it is not invalid: it is stopped, marked `limit`, graded and counted.
 
 ```bash
 bash tests/vs/run-incident.sh --list
