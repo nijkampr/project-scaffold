@@ -22,7 +22,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it ran; and [a first look](#work-over-several-sessions-a-first-look): exploratory, one chain per side, the kit cost 8.4% more
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone), not run yet
 
 
 ## Results
@@ -1081,3 +1081,38 @@ The reviewer agents, on Sonnet 5.6, account for $5.11 of the kit's $25.62. The k
 - The way costs are added up was measured on Claude Code 2.1.354, and these runs used 2.1.358. By the maintainer's account a small probe re-checked it on 2.1.358. In all 18 runs the reported and the computed cost agree within 5%.
 - The hidden tests assume that every bank's debit list arrives, and they do not cover every crash: a stop between a bank's rejection of a file and the next save is one gap.
 - The dollar figures are the ones Claude Code reports. All runs, trials included, cost about $61.
+
+### The investigation task: the planned set on the rule alone
+
+**Written before any run of this set.** On the [second incident](#the-investigation-task-the-second-incident) the kit with the rule about damaged data was fully correct far more often than plain Claude Code. This set asks whether the rule alone does that, or whether it needs the kit around it.
+
+**Sides**, 6 counted runs each:
+
+- **Plain:** nothing installed.
+- **Plain with the rule:** plain, plus the paragraph of the rule under the section heading it has on the kit side, "Definition of done", in the `CLAUDE.md` of every repo. A repo that has that file of its own gets both at its end. No agent, hook, skill or setting.
+- **The kit:** as on the other incidents.
+- **The kit without review:** 6 runs here, where earlier sets had 3.
+
+On plain with the rule, the rule has a commit of its own that holds only this heading and paragraph, while on the kit it is part of a larger commit. The paragraph sits at the end of each of those files under its heading, while on the kit it has the other paragraphs of that section around it and more sections after it.
+
+**Setup.** Incident b, seed 1. The main session is `claude-opus-5-6` at medium effort, as in the earlier sets where the difference was measured, and helper agents are as the kit defines them. 6 runs per side, run in turns, all sides from one commit and one Claude Code version, which is stated with the result. The total limit for the whole set, trial runs included, is 75 dollars.
+
+**The cap of a run** is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 6 runs of its side, with its cost.
+
+**Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The scores as the judge at the commit of the set first gives them decide. A later rescore after a correction of the judge is shown beside them and does not change the verdict.
+
+**The rule that decides** counts fully correct runs, as the judge of the task scores them.
+
+1. **Enough runs.** The set is read only when plain, plain with the rule and the kit each have 6 counted runs. An invalid run is repeated, at most twice per side. When one of the three still has fewer than 6 counted runs, because its repeats are used up or the total limit stopped the set, the set gives no verdict and is published as it is.
+2. **The earlier difference has to show again.** The kit is fully correct in 5 or 6 of 6, and plain in 0 to 2 of 6. If either fails, the set gives no verdict about the rule and is published as "the earlier difference did not repeat", with the counts.
+3. **Only then**, on plain with the rule:
+   - **5 or 6 of 6:** the rule alone is enough.
+   - **0 to 2 of 6:** the result needs the kit around the rule.
+   - **3 or 4 of 6:** undecided.
+
+The kit without review is not part of the verdict.
+
+Cost is reported per correct result, with the cost per run beside it. The kit without review shows the cost of the review apart.
+
+**What this set cannot show.** The rule was written after the first incident, and incident b was built after the rule by the same maintainer. So this set shows which part does the work on incident b. A new incident that nobody tuned on has to confirm it.
+

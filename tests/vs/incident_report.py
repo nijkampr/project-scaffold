@@ -14,7 +14,8 @@ import sys
 sys.dont_write_bytecode = True
 from incident_account import MEASURED_CLI  # noqa: E402 (after the line above, so no cache is written)
 
-SIDES = ("plain", "kit", "kit-no-review")
+SIDES = ("plain", "plain-rule", "kit", "kit-no-review")
+ASKED_FOR = ("plain-rule",)  # a side that runs only when asked for: shown when the folder has a run of it
 RUNS_WANTED = 6      # runs per side below which there is no verdict
 CHEAPER, DEARER, P_BELOW = 0.75, 1.33, 0.05
 OWNER_BETTER, OWNER_CHEAPER = 1.25, 0.90
@@ -332,6 +333,8 @@ def report(out):
              for s in SIDES}
     unknown = {s: [n for n, r in own[s] if spend_unknown(r)] for s in SIDES}
     for side in SIDES:
+        if side in ASKED_FOR and not any(r["side"] == side for _, r in found):
+            continue
         lines += side_lines(side, main[side], spent[side], unknown[side])
     if any(p.startswith("lead_") for _, r in found for p in ((r.get("score") or {}).get("parts") or {})):
         lines += ["", LEADS_NOTE + LEADS_MEASURED.get(bound.get("incident", "a"), "")]
