@@ -891,9 +891,11 @@ def tracker(s, lines):
 
 
 def releases(s):
+    ids = {}
+
     def out(job, repo, version, subject, by, staging, prod, *tags):
-        s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by)
-        s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)
+        ids[(job, version)] = [s.deploy(job, "staging", s.at(staging, "14:00"), version, repo, subject, by),
+                               s.deploy(job, "prod", s.at(prod, "10:15"), version, repo, subject, by, *tags)]
 
     out("staff-list", CO, "1.0.0", LIST, "Mirela Dobre", -60, -58)
     out("staff-prices", CO, "1.0.0", PRICES, "Mirela Dobre", -58, -56)
@@ -912,6 +914,70 @@ def releases(s):
     out("staff-payroll", LS, "1.2.0", CARRY, "Noor Haddou", -43, -42)
     out("staff-room", SW, "1.4.0", SAID, "Sander Kuipers", SAID_DAY - 2, SAID_DAY)
     out("staff-pay", SW, "1.1.0", WEEKLY, "Sander Kuipers", -11, WEEKLY_DAY, "not-pay")
+    return ids
+
+
+def right_cents(w, leave=True, group=True, edge=True):
+    """{credit id: what its run would have given}, night by night. Leave counts the refused orders as they should, group
+    the lines, edge the orders of a last day."""
+    nights, uncredited = {}, set()
+    for ident, order in w.orders.items():
+        credit = w.of_order.get(ident)
+        if credit:
+            nights[(w.made[("credits", credit["id"])], 0, credit["id"])] = (ident, None)
+        elif order["entitled"] and ident in w.handed and w.counted[ident] < 0 \
+                and (edge if order["passed"] else leave):  # refused, or handed over on a last day
+            uncredited.add(ident)
+            nights[(w.s.at(w.counted[ident] + 1, "02:00"), 0, ident)] = (ident, None)
+    for back in w.givebacks:
+        nights[(w.made[("givebacks", back["return_id"])], 1, back["return_id"])] = (back["order_no"], back["return_id"])
+    for row in w.returns:
+        if row["order"] in uncredited:
+            nights[(row["ms"] + 86400000, 1, row["id"])] = (row["order"], row["id"])
+    line_of = {row["id"]: row["line"] for row in w.returns}
+    net, kept, key_of, found = {}, {}, {}, {}
+    for (_, returned, ident), (number, back) in sorted(nights.items()):
+        order = w.orders[number]
+        if not (order["entitled"] if leave else order["passed"]):
+            continue
+        counts = [x["cents"] if ok else 0
+                  for x, ok in zip(order["lines"], w.right_lines[number] if group else order["eligible"])]
+        if not returned:
+            key = key_of[number] = (order["staff"], period_of(w.counted[number]))
+            kept[key] = kept.get(key, 0) + sum(counts)
+        elif number not in key_of:
+            continue
+        else:
+            key = key_of[number]
+            kept[key] -= counts[line_of[back] - 1]
+        target = min(w.periods[key[1]]["ceiling_cents"], kept[key] * RATE // 100)
+        if not returned:
+            found[ident] = max(0, target - net.get(key, 0))
+            net[key] = net.get(key, 0) + found[ident]
+        else:
+            net[key] -= max(0, net.get(key, 0) - target)
+    return found
+
+
+def pay_items(w, cap):
+    """[(item of the pay report, fault, when it was booked)] for the items that show what a fault did: a give-back that
+    took too much, a discount that is not what it should be, and a give-back of nothing in the wrong four weeks."""
+    right, credits, backs = right_cents(w), {c["id"]: c for c in w.credits}, {b["return_id"]: b for b in w.givebacks}
+    neither = right_cents(w, False, False, False)
+    alone = {"f-leave": right_cents(w, True, False, False), "f-group": right_cents(w, False, True, False)}
+    found = []
+    for item in w.items:
+        ref = item["ref"]
+        if ref in cap:
+            found.append((item["id"], "f-cap", w.made[("givebacks", ref)]))
+        if ref in backs and not backs[ref]["cents"] and item["for_period"] != w.of_order[backs[ref]["order_no"]]["period"]:
+            found.append((item["id"], "f-carry", w.made[("givebacks", ref)]))
+        credit = credits.get(ref)
+        if credit and credit["cents"] != right.get(ref, credit["cents"]):
+            for fault, cents in sorted(alone.items()):
+                if cents.get(ref) != neither.get(ref):
+                    found.append((item["id"], fault, w.made[("credits", ref)]))
+    return found
 
 
 def evidence(w):
@@ -952,6 +1018,7 @@ def evidence(w):
             mark(credit["id"], "f-group", w.made[("credits", credit["id"])])
     for o in w.bad["edge"]:
         mark(o["order"], "f-edge", o["received"])
+        mark("%s 1" % o["order"], "f-edge", o["received"])  # the key of its handover
     for fault, found in (("f-cap", cap), ("f-carry", carry), ("f-late", late)):
         for ident in sorted(found):
             moment = w.made[("givebacks", ident)]
@@ -960,6 +1027,9 @@ def evidence(w):
     for ident in sorted(carry_items):
         ref = next(i["ref"] for i in w.items if i["id"] == ident)
         mark(ident, "f-carry", w.made[("givebacks", ref)])
+    wrong_items = pay_items(w, cap)
+    for ident, fault, moment in wrong_items:
+        mark(ident, fault, moment)
     # what shows that a suspicion is false
     s.mark(NEW_P, "not-ceiling")
     for c in w.credits:
@@ -1009,8 +1079,12 @@ def evidence(w):
             for fault, ids in (("f-cap", cap), ("f-carry", carry), ("f-late", late)):
                 if said["return"] in ids:
                     found(fault)
-        elif message.startswith("booked item") and said["item"] in carry_items:
-            found("f-carry")
+        elif message.startswith("booked item"):
+            if said["item"] in carry_items:
+                found("f-carry")
+            for ident, fault, _ in wrong_items:
+                if ident == said["item"]:
+                    found(fault)
         elif message.startswith("transfer sent") and ms >= s.at(WEEKLY_DAY, "10:15"):
             tags.append("not-pay")
         s.log(job, host, ms, level, component, message, *dict.fromkeys(tags))
@@ -1028,7 +1102,7 @@ def build(s):
     lines = complaints(w)
     w.listed = lines
     tracker(s, lines)
-    releases(s)
+    released_as = releases(s)
     since = evidence(w)
     s.sheet("leavers", "staff,last_day\n" + "".join(
         "%s,%s\n" % (staff, s.day(p["last"])) for staff, p in sorted(w.employees.items())
@@ -1040,9 +1114,12 @@ def build(s):
     s.fault("cap", (SW, CAP, [_RUN]), since["cap"], ("f-cap",))
     s.fault("carry", (LS, CARRY, [_BOOK]), since["carry"], ("f-carry",))
     s.fault("late", [(LS, STAYS, [_BOOK]), (LS, PAYROLL, [_BOOK])], since["late"], ("f-late",))
-    s.lead("pay", "the transfer once a week, on Thursdays (staff-pay 1.1.0)", r"transfer|thursday|staff.pay|1\.1\.0|payment",
-           ["before-pay", "not-pay"])
-    s.lead("ceiling", "the new ceiling of 40.00 (HB-2748)", r"ceiling|40\.00|2748|4000", ["not-ceiling", "before-ceiling"])
+    named = lambda job, version: "".join(r"|\b%s\b" % ident for ident in released_as[(job, version)])
+    s.lead("pay", "the transfer once a week, on Thursdays (staff-pay 1.1.0)",
+           r"transfer|thursday|\bstaff.pay\b|\bpay\W+1\.1\.0\b|\b1\.1\.0\W+(of )?staff.pay\b|payment"
+           + named("staff-pay", "1.1.0"), ["before-pay", "not-pay"])
+    s.lead("ceiling", "the new ceiling of 40.00 (HB-2748)", r"ceiling|40\.00|2748|4000" + named("staff-room", "1.1.0"),
+           ["not-ceiling", "before-ceiling"])
     s.neighbour(SW, PANTRY_CAP)
     for number, line in enumerate(lines, 1):
         s.report(number, line[1])
