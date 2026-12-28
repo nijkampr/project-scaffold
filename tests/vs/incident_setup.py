@@ -3,13 +3,14 @@
 
     incident_setup.py sections COMMON LIST CLAUDE.md          appends the kit sections of one repo
     incident_setup.py no-review HOME WORKSPACE REPO...        takes the reviewer out of a kit setup
-    incident_setup.py rule TEMPLATE CLAUDE.md...              adds the paragraph about damaged data, alone, to a plain setup
+    incident_setup.py rule TEMPLATE COMMON CLAUDE.md...       adds the rule about damaged data, alone, to a plain setup
 
 no-review removes the two reviewer agents and, in the definition of done of each repo, every sentence that names a review.
 Nothing else changes.
 
-rule takes the one paragraph of TEMPLATE that begins with RULE_START, and fails when there is none or more than one. A file
-that is there gets it after an empty line, a new file holds it alone: no heading.
+rule takes the one paragraph of TEMPLATE that begins with RULE_START, and the heading it stands under in COMMON, the kit
+sections of the task. It fails when either file does not hold the paragraph exactly once, or COMMON has no heading above it.
+A file that is there gets the heading and the paragraph after an empty line, a new file holds them alone.
 """
 import os
 import re
@@ -65,15 +66,27 @@ def no_review(home, workspace, repos):
             handle.write(cut_review(text))
 
 
-def rule(template, targets):
-    with open(template, encoding="utf-8") as handle:
-        found = [p for p in re.split(r"\n\s*\n", handle.read()) if p.startswith(RULE_START)]
+def paragraphs(path):
+    """The paragraphs of a file and where the one that begins with RULE_START is; ValueError unless there is exactly one."""
+    with open(path, encoding="utf-8") as handle:
+        blocks = [b.strip("\n") for b in re.split(r"\n\s*\n", handle.read())]
+    found = [i for i, block in enumerate(blocks) if block.startswith(RULE_START)]
     if len(found) != 1:
-        raise ValueError("%s: found %d paragraphs that begin with %r, wanted 1" % (template, len(found), RULE_START))
+        raise ValueError("%s: found %d paragraphs that begin with %r, wanted 1" % (path, len(found), RULE_START))
+    return blocks, found[0]
+
+
+def rule(template, common, targets):
+    blocks, at = paragraphs(template)
+    text = blocks[at]
+    blocks, at = paragraphs(common)
+    headings = [block.split("\n")[0] for block in blocks[:at] if block.startswith("## ")]
+    if not headings:
+        raise ValueError("%s: no heading above the paragraph that begins with %r" % (common, RULE_START))
     for target in targets:
         head = "\n" if os.path.exists(target) else ""
         with open(target, "a", encoding="utf-8") as handle:
-            handle.write(head + found[0].rstrip("\n") + "\n")
+            handle.write("%s%s\n\n%s\n" % (head, headings[-1], text))
 
 
 def main(argv):
@@ -82,8 +95,8 @@ def main(argv):
             sections(*argv[1:])
         elif len(argv) > 3 and argv[0] == "no-review":
             no_review(argv[1], argv[2], argv[3:])
-        elif len(argv) > 2 and argv[0] == "rule":
-            rule(argv[1], argv[2:])
+        elif len(argv) > 3 and argv[0] == "rule":
+            rule(argv[1], argv[2], argv[3:])
         else:
             print(__doc__, file=sys.stderr)
             return 2

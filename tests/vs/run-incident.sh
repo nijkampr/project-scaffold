@@ -12,7 +12,7 @@
 # phase of each prompt. A run is all prompts of one side: `claude -p` once per prompt, the first with --session-id, the rest with
 # --resume. The sides are plain (nothing installed), kit (a full install) and kit-no-review (the kit without the reviewer agents
 # and the review sentences). A fourth side, plain-rule, runs only when VS_SIDES names it: plain plus the paragraph of
-# template/CLAUDE.md about damaged data, in the CLAUDE.md of every repo, where the kit side has it, and nothing else. The counted
+# template/CLAUDE.md about damaged data, under the heading of kit-sections.md, in the CLAUDE.md of every repo, and nothing else. The counted
 # set has VS_RUNS runs of plain, plain-rule and kit (default 6) and VS_RUNS_NOREVIEW of kit-no-review (default 3), in turns, in
 # the order of VS_SIDES. All four, 6 runs each: VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6
 #
@@ -150,11 +150,11 @@ commit_rules() { # <base folder>: the same made up date and name on every build,
         && git add -A && git -c user.name="Rowan Achterberg" -c user.email=rowan@larkspur.example -c commit.gpgsign=false commit -qm "Add the repository rules" ) >/dev/null 2>&1 || return 1
   done
 }
-# plain-rule: the paragraph is read from the template at setup time, so it cannot drift from the kit's
+# plain-rule: the paragraph is read from the template and its heading from the kit sections, so neither drifts from the kit's
 add_rule() { # <base folder>
   local repo targets=()
   for repo in $REPOS; do targets+=("$1/ws/$repo/CLAUDE.md"); done
-  python3 -B "$setup" rule "$root/template/CLAUDE.md" "${targets[@]}"
+  python3 -B "$setup" rule "$root/template/CLAUDE.md" "$task/kit-sections.md" "${targets[@]}"
 }
 build_setup() { # <side> <base folder> <log folder>: home, tmp and ws; nothing is started
   local side="$1" base="$2"
