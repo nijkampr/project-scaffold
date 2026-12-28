@@ -9,7 +9,8 @@ no-review removes the two reviewer agents and, in the definition of done of each
 Nothing else changes.
 
 rule takes the one paragraph of TEMPLATE that begins with RULE_START, and the heading it stands under in COMMON, the kit
-sections of the task. It fails when either file does not hold the paragraph exactly once, or COMMON has no heading above it.
+sections of the task. It fails when either file does not hold the paragraph exactly once, when the two paragraphs differ (the
+kit side would carry other rule text than this setup), or when COMMON has no heading above it.
 A file that is there gets the heading and the paragraph after an empty line, a new file holds them alone.
 """
 import os
@@ -80,6 +81,8 @@ def rule(template, common, targets):
     blocks, at = paragraphs(template)
     text = blocks[at]
     blocks, at = paragraphs(common)
+    if blocks[at] != text:
+        raise ValueError("%s: the paragraph differs from the one in %s, so the kit side would not match" % (common, template))
     headings = [block.split("\n")[0] for block in blocks[:at] if block.startswith("## ")]
     if not headings:
         raise ValueError("%s: no heading above the paragraph that begins with %r" % (common, RULE_START))

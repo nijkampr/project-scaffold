@@ -1095,11 +1095,13 @@ The reviewer agents, on Sonnet 5.6, account for $5.11 of the kit's $25.62. The k
 
 On plain with the rule, the rule has a commit of its own that holds only this heading and paragraph, while on the kit it is part of a larger commit. The paragraph sits at the end of each of those files under its heading, while on the kit it has the other paragraphs of that section around it and more sections after it.
 
-**Setup.** Incident b, seed 1, all four sides from one commit and one Claude Code version, run in turns.
+**Setup.** Incident b, seed 1. The main session is `claude-opus-5-6` at medium effort, as in the earlier sets where the difference was measured, and helper agents are as the kit defines them. 6 runs per side, run in turns, all sides from one commit and one Claude Code version, which is stated with the result. The total limit for the whole set, trial runs included, is 75 dollars.
+
+**Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The scores as the judge at the commit of the set first gives them decide. A later rescore after a correction of the judge is shown beside them and does not change the verdict.
 
 **The rule that decides** counts fully correct runs, as the judge of the task scores them.
 
-1. **Enough runs.** The set is read only when plain, plain with the rule and the kit each have 6 counted runs. An invalid run is repeated until its side has 6, the total limit stops the set, or the side has used its two repeats. With fewer than 6 counted runs on one of the three, the set gives no verdict and is published as it is.
+1. **Enough runs.** The set is read only when plain, plain with the rule and the kit each have 6 counted runs. An invalid run is repeated, at most twice per side. When one of the three still has fewer than 6 counted runs, because its repeats are used up or the total limit stopped the set, the set gives no verdict and is published as it is.
 2. **The earlier difference has to show again.** The kit is fully correct in 5 or 6 of 6, and plain in 0 to 2 of 6. If either fails, the set gives no verdict about the rule and is published as "the earlier difference did not repeat", with the counts.
 3. **Only then**, on plain with the rule:
    - **5 or 6 of 6:** the rule alone is enough.

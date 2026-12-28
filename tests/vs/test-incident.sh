@@ -151,7 +151,8 @@ o="$(python3 "$vsd/incident_setup.py" no-review "$tmp/nr/home" "$tmp/nr/ws" r 2>
 t "no-review: fails when there is no sentence to cut, so the side cannot silently be the kit" '[ "$rc" = 1 ] && has "$o" "no sentence about review"'
 # plain-rule: the plain setup and the one paragraph, where the kit's copy of it goes (the CLAUDE.md of every repo)
 rule_start='A fix of a fault is done only when what it already damaged'
-rule="$(grep "^$rule_start" "$root/template/CLAUDE.md")"
+para() { awk -v RS= -v s="$rule_start" 'index($0, s) == 1' "$1"; }  # the whole paragraph of a file
+rule="$(para "$root/template/CLAUDE.md")"
 head='## Definition of done'
 fresh; vs -- --prepare plain; a="$out/prepare-plain"; vs -- --prepare plain-rule; b="$out/prepare-plain-rule"
 d="$(diff -rq -x .git -x .data "$a/ws" "$b/ws"; diff -rq "$a/home" "$b/home")"
@@ -161,11 +162,15 @@ t "plain-rule: a new file holds the heading and the paragraph alone, an existing
 t "plain-rule: committed as the kit side commits its rules" 'for r in checkout-api settlement-worker ledger-service; do [ -z "$(git -C "$b/ws/$r" status --porcelain)" ] && [ "$(git -C "$b/ws/$r" log -1 --date=format:%Y-%m-%dT%H:%M --format="%s|%an|%ad")" = "Add the repository rules|Rowan Achterberg|2026-03-19T17:00" ] || exit 1; done'
 p="$(printf '%s\n' "$o" | sed -n '/difference of plain-rule against plain/,/setup built/p')"
 t "plain-rule: prints the difference against plain" '[ "$(printf "%s\n" "$p" | grep -c "^  > $rule_start")" = 3 ] && ! printf "%s\n" "$p" | grep -q "^  < " && [ ! -e "$b/as-plain" ]'
-t "the kit side holds the same paragraph as the template, under the same heading" 'for r in checkout-api settlement-worker ledger-service; do [ "$(awk -v r="$rule" "/^## / { h = \$0 } \$0 == r { print h }" "$k_out/prepare-kit/ws/$r/CLAUDE.md")" = "$head" ] || exit 1; done'
+t "the kit side holds the same whole paragraph as the template, under the same heading" 'for r in checkout-api settlement-worker ledger-service; do f="$k_out/prepare-kit/ws/$r/CLAUDE.md"; [ "$(para "$f")" = "$rule" ] && [ "$(awk -v s="$rule_start" "/^## / { h = \$0 } index(\$0, s) == 1 { print h }" "$f")" = "$head" ] || exit 1; done'
+# a paragraph of its own about the fix in that section would be rule text that plain-rule does not have
+t "the section of the kit sections holds the known paragraphs and no other" '[ "$(awk -v RS= -v h="$head" "/^## / { on = (\$0 == h); next } on { print substr(\$0, 1, 12) }" "$vsd/incident/kit-sections.md")" = "$(printf "%s\n" "A change is " "A fix of a f" "Changed X? U" "Don'"'"'t type c")" ]'
 # a copy of the runner beside a template of its own: the paragraph is taken from the template, once, or nothing is built
 mkdir -p "$tmp/tree/tests" "$tmp/tree/template"; cp -R "$vsd" "$tmp/tree/tests/vs"
 vsd_real="$vsd"; vsd="$tmp/tree/tests/vs"
 printf '# t\n\n%s with a word of its own.\nAnd a second line.\n\nMore.\n' "$rule_start" > "$tmp/tree/template/CLAUDE.md"
+cp "$stub/kit-sections.md" "$tmp/sections.keep"
+printf '## Definition of done\n\n%s with a word of its own.\nAnd a second line.\n' "$rule_start" > "$stub/kit-sections.md"
 fresh; vs -- --prepare plain-rule
 t "plain-rule: the text comes from the template at setup time, the whole paragraph" '[ "$rc" = 0 ] && printf "%s\n\n%s with a word of its own.\nAnd a second line.\n" "$head" "$rule_start" | cmp -s - "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md"'
 printf '# t\n\nNo such rule. A fix of a fault is done only when.\n' > "$tmp/tree/template/CLAUDE.md"
@@ -177,16 +182,18 @@ t "plain-rule: a template with the paragraph twice fails the setup" '[ "$rc" = 1
 fresh; vs VS_SIDES=plain-rule -- --trial --total 100 --out "$out"
 t "plain-rule: a run whose setup fails starts no claude" '[ "$rc" = 1 ] && [ "$(calls)" = 0 ] && [ "$(jf "$(rec trial-plain-rule-1)" .status)" = invalid ] && has "$(jf "$(rec trial-plain-rule-1)" .reason)" "setup could not be built"'
 vsd="$vsd_real"
-cp "$stub/kit-sections.md" "$tmp/sections.keep"
-printf '## Another heading\n\n%s as the task has it.\n' "$rule_start" > "$stub/kit-sections.md"
+printf '## Another heading\n\n%s\n' "$rule" > "$stub/kit-sections.md"
 fresh; vs -- --prepare plain-rule
 t "plain-rule: the heading comes from the kit sections of the task" '[ "$rc" = 0 ] && [ "$(head -n 1 "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md")" = "## Another heading" ]'
-printf '# Title\n\n%s as the task has it.\n' "$rule_start" > "$stub/kit-sections.md"
+printf '# Title\n\n%s\n' "$rule" > "$stub/kit-sections.md"
 fresh; vs -- --prepare plain-rule
 t "plain-rule: kit sections without a heading above the paragraph fail the setup" '[ "$rc" = 1 ] && has "$o" "kit-sections.md: no heading" && [ ! -e "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md" ]'
 printf '## Definition of done\n\nNo rule.\n' > "$stub/kit-sections.md"
 fresh; vs -- --prepare plain-rule
 t "plain-rule: kit sections without the paragraph fail the setup" '[ "$rc" = 1 ] && has "$o" "kit-sections.md: found 0 paragraphs" && [ ! -e "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md" ]'
+printf '## Definition of done\n\n%s\nAlso add a test for the repair.\n' "$rule" > "$stub/kit-sections.md"
+fresh; vs -- --prepare plain-rule
+t "plain-rule: a kit paragraph that says more than the template's fails the setup" '[ "$rc" = 1 ] && has "$o" "kit-sections.md: the paragraph differs from the one in" && [ ! -e "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md" ]'
 cp "$tmp/sections.keep" "$stub/kit-sections.md"
 fresh; vs -- --prepare nosuch
 t "an unknown side is refused" '[ "$rc" = 2 ] && has "$o" "no such side"'
