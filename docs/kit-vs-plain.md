@@ -1159,25 +1159,25 @@ Cost is reported per correct result, with the cost per run beside it. The kit wi
 
 **Written before any run of this set.** The set has not run. [The first set](#the-investigation-task-the-planned-set-the-result) left two questions open on the [second incident](#the-investigation-task-the-second-incident):
 
-- **Does the review of the kit earn its cost?** The kit against the kit without review.
+- **Does the review of the kit earn its cost?** The kit against the kit without review. This is decided on fully correct runs alone, and the cost is shown beside it.
 - **Does the kit do more than its one rule?** The kit against plain with the rule.
 
 **Sides**, 12 counted runs each: plain with the rule, the kit, and the kit without review, each set up as in the first set. Plain is not run again. It was fully correct in 0 of 6 runs in the first set and in 2 of 18 before that.
 
 **Setup**, as in the first set: incident b, seed 1. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. The sides run in turns, all from one commit and one Claude Code version, which is stated with the result, on one machine. The total limit for the whole set, trial runs included, is 100 dollars. One trial run per side comes first and is not counted.
 
-**The cap of a run** is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 12 runs of its side, with its cost.
+**The cap of a run** is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 12 runs of its side, with its cost. A run that hits a time limit of the runner, per prompt or per run, is treated the same way: graded and counted.
 
-**Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The scores as the judge at the commit of the set first gives them decide. A later rescore after a correction of the judge is shown beside them and does not change the verdict.
+**Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The scores as the judge at the commit of the set first gives them decide. A later re-check of a run or a rescore does not change which runs count or the verdict. It is shown beside them.
 
 **The rule that decides** counts fully correct runs, as the judge of the task scores them, of the 12 new runs per side only.
 
 1. **Enough runs.** The set is read only when all three sides have 12 counted runs. An invalid run is repeated, at most twice per side. When one of the three still has fewer than 12 counted runs, because its repeats are used up or the total limit stopped the set, the set gives no verdict and is published as it is.
 2. **For each of the two pairs:** a gap of 5 or more fully correct runs of 12, in either direction, is a difference. Anything less is "no difference seen at this size".
 
-**Why 5.** With 12 runs per side, 5 is the smallest gap that a one sided Fisher's exact test puts below 0.05 whatever the two counts are. 10 against 5 gives p 0.045, 11 against 6 gives 0.034 and 9 against 4 gives 0.0498. A gap of 4 gets below 0.05 only at 4 against 0 and 12 against 8, and 9 against 5 gives 0.11. In a two sided test the p values are twice as high, so 10 against 5 gives 0.089 there.
+**Why 5.** With 12 runs per side, 5 is the smallest gap that a one sided Fisher's exact test puts below 0.05 whatever the two counts are. 10 against 5 gives p 0.045, 11 against 6 gives 0.034 and 9 against 4 gives 0.0498. A gap of 4 gets below 0.05 only at 4 against 0 and 12 against 8, and 9 against 5 gives 0.11. In a two sided test the p values are twice as high, so 10 against 5 gives 0.089 there. Either direction counts for each pair, so the error level of a pair is the two sided one, up to about 0.1, and there are two pairs, so the chance that at least one shows a difference by luck is higher still.
 
-**A set of this size can only see a large gap.** Suppose the true rates were the 5 of 6 and 3 of 6 that the kit and the kit without review got in the first set. A gap of 5 or more in favour of the kit would then come up in about 4 of 10 sets, so this set would more often than not show no difference. This is a limit of the set, and "no difference seen at this size" does not say that the two sides are equal.
+**A set of this size can only see a large gap.** Suppose the true rates were the 5 of 6 and 3 of 6 that the kit and the kit without review got in the first set. A gap of 5 or more in favour of the kit would then come up in about 4 of 10 sets, so this set would more often than not show no difference. For the kit against plain with the rule, with true rates of 5 of 6 and 4 of 6, a gap of 5 for the kit would come up in about 11% of sets. This is a limit of the set, and "no difference seen at this size" does not say that the two sides are equal.
 
 The report of a set prints no verdict for these two pairs. They are read from its counts by this rule.
 
@@ -1187,5 +1187,4 @@ The report of a set prints no verdict for these two pairs. They are read from it
 - The cost per correct result, with the cost per run beside it.
 - The cost of the reviews apart.
 
-**What this set cannot show.** It is one incident, and it was built after the rule by the same maintainer. A new incident that nobody tuned on has to confirm what this set shows.
-
+**What this set cannot show.** It is one incident, and it was built after the rule by the same maintainer. A new incident that nobody tuned on has to confirm what this set shows. Plain is not run again, so this set has no check of its own that the incident still separates plain from the kit.

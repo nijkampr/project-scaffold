@@ -318,6 +318,10 @@ VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6 VS_INCIDENT=b V
 VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6 VS_INCIDENT=b VS_CAP=8 VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-incident.sh --retry-invalid --total 75 --out <folder>
 ```
 
+Invalid runs are repeated only with `--retry-invalid`. After a stop, run the same command again, with the same `VS_SIDES`, `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_CAP` and `--out`. Without `VS_SIDES` a resume of the first set runs only the three default sides and leaves `plain-rule` short. A resume of the counted follow-up set without it is refused with exit 2, because the default sides include `plain`, which has no trial run there, and nothing starts.
+
+`VS_CAP=8` is there because with the default cap of a run no run starts once more than 43.75 of the 75 dollars are spent, so the set would not finish. With 8, runs start until 65 are spent. The cap is bound to the run folder, so it has to be on the trial already. A run that reaches it is not invalid: it is stopped, marked `limit`, graded and counted.
+
 The follow-up set on the same incident has three sides and no `plain`, see [its plan](docs/kit-vs-plain.md#the-investigation-task-the-planned-follow-up-on-the-rule-and-the-review). Its two commands, the trial and the counted set, both on the same new `--out` folder:
 
 ```bash
@@ -325,11 +329,7 @@ VS_SIDES="plain-rule kit kit-no-review" VS_RUNS=12 VS_RUNS_NOREVIEW=12 VS_INCIDE
 VS_SIDES="plain-rule kit kit-no-review" VS_RUNS=12 VS_RUNS_NOREVIEW=12 VS_INCIDENT=b VS_CAP=8 VS=1 VS_MODEL=claude-opus-5-6 bash tests/vs/run-incident.sh --retry-invalid --total 100 --out <folder>
 ```
 
-With a cap of 8, runs start until 90 of the 100 dollars are spent. The report of this set shows `plain: 0 counted` and ends in `VERDICT: not decided`, because its own rule is plain against the kit. The two pairs of the plan are read by hand from the per-side counts. The line `counted set:` that the runner prints first names `plain` among the sides with 12 runs; the list after `of:` is what runs.
-
-Invalid runs are repeated only with `--retry-invalid`. After a stop, run the same command again, with the same `VS_SIDES`, `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_CAP` and `--out`. Without `VS_SIDES` a resume runs only the three default sides and leaves `plain-rule` short.
-
-`VS_CAP=8` is there because with the default cap of a run no run starts once more than 43.75 of the 75 dollars are spent, so the set would not finish. With 8, runs start until 65 are spent. The cap is bound to the run folder, so it has to be on the trial already. A run that reaches it is not invalid: it is stopped, marked `limit`, graded and counted.
+With a cap of 8, runs start until 90 of the 100 dollars are spent. The report of this set shows `plain: 0 counted` and ends in `VERDICT: not decided`, because its own rule is plain against the kit. The two pairs of the plan are read by hand from the per-side counts. The line `counted set:` that the runner prints names `plain` among the sides with 12 runs; the list after `of:` is what runs.
 
 ```bash
 bash tests/vs/run-incident.sh --list
