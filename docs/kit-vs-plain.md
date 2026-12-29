@@ -22,7 +22,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it ran; and [a first look](#work-over-several-sessions-a-first-look): exploratory, one chain per side, the kit cost 8.4% more
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone), not run yet
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided
 
 
 ## Results
@@ -1084,7 +1084,7 @@ The reviewer agents, on Sonnet 5.6, account for $5.11 of the kit's $25.62. The k
 
 ### The investigation task: the planned set on the rule alone
 
-**Written before any run of this set.** On the [second incident](#the-investigation-task-the-second-incident) the kit with the rule about damaged data was fully correct far more often than plain Claude Code. This set asks whether the rule alone does that, or whether it needs the kit around it.
+**Written before any run of this set.** The set has since run: see [the result](#the-investigation-task-the-planned-set-the-result). On the [second incident](#the-investigation-task-the-second-incident) the kit with the rule about damaged data was fully correct far more often than plain Claude Code. This set asks whether the rule alone does that, or whether it needs the kit around it.
 
 **Sides**, 6 counted runs each:
 
@@ -1116,3 +1116,41 @@ Cost is reported per correct result, with the cost per run beside it. The kit wi
 
 **What this set cannot show.** The rule was written after the first incident, and incident b was built after the rule by the same maintainer. So this set shows which part does the work on incident b. A new incident that nobody tuned on has to confirm it.
 
+### The investigation task: the planned set, the result
+
+**Plain Claude Code with the rule was fully correct in 4 of 6 runs, which by the decision rule written beforehand is undecided.** Plain was fully correct in 0 of 6, the kit in 5 of 6 and the kit without review in 3 of 6. This is one incident.
+
+**Setup.** As planned: incident b, seed 1, `claude-opus-5-6` at medium effort. Run on 2026-12-29 with Claude Code 2.1.358 from commit `8b21b413`, the sides in turns in the order plain, plain with the rule, kit, kit without review. One trial run per side came first and is not counted. In the trials plain was not correct and the other three sides were, for $7.65 together. All 24 counted runs were valid, none reached a limit and none was repeated. The whole set, trials included, cost $56.67 of the $75 limit. The run records are not in the repo.
+
+| | Plain | Plain with the rule | Kit | Kit without review |
+|---|---|---|---|---|
+| Counted runs | 6 | 6 | 6 | 6 |
+| Fully correct | 0 of 6 | 4 of 6 | 5 of 6 | 3 of 6 |
+| Every part of the investigation right | 6 of 6 | 6 of 6 | 6 of 6 | 6 of 6 |
+| Fix judged right | 0 of 6 | 4 of 6 | 5 of 6 | 3 of 6 |
+| Cost of the counted runs | $10.25 | $12.96 | $14.28 | $11.52 |
+| Cost per run | $1.71 | $2.16 | $2.38 | $1.92 |
+| Cost per correct result | no correct run | $3.24 | $2.86 | $3.84 |
+| Time per run | 217 s | 277 s | 425 s | 265 s |
+| Helper agents started | none | none | 9 reviewers | none |
+
+**The decision rule, step by step.** Step 1 is met: plain, plain with the rule and the kit have 6 counted runs each. Step 2 is met: the kit has 5 of 6 and plain 0 of 6, so the earlier difference showed again. Step 3: plain with the rule has 4 of 6, so the result is undecided. The kit without review is not part of the verdict.
+
+**Plain against the kit.** The task's standing rule for these two sides gives `kit better (5 against 0 correct)`. It does not compare cost per correct result, because plain has no correct run. The difference in cost per run has p 0.002.
+
+**Every miss is on the fix alone.** The complaints, the faults, both false leads, the outdated statements and the follow-up are 6 of 6 on every side. The missed runs are all six plain runs, runs 3 and 5 of plain with the rule, run 6 of the kit and runs 2, 5 and 6 of the kit without review. The report of the set says only that the fix failed in them. Why it failed is not analysed.
+
+**Observations, outside the verdict.**
+
+- With the rule alone added, plain went from 0 to 4 of 6 on this incident.
+- The kit without review also has the rule, and it got 3 of 6. With 6 runs a side, the three sides that have the rule (3, 4 and 5 of 6) cannot be told apart.
+- The kit had the lowest cost per correct result and the highest cost per run, 39% more than plain.
+
+**Reviews.** Only the kit started helper agents. Each of its runs started the `reviewer` agent on Sonnet 5.6 at least once, and three runs started it twice. The reviews cost $2.15 together.
+
+**Limits.**
+
+- One incident, one seed, one model, one effort level, 6 runs per side.
+- This set cannot show that the rule works beyond incident b. The rule was written after the first incident, and incident b was built after the rule by the same maintainer. A new incident that nobody tuned on has to confirm it.
+- The way costs are added up was measured on Claude Code 2.1.354, and these runs used 2.1.358. They were started with the override for that, and the report warns about it. In every record the reported and the computed cost agree within 5% and no total dropped.
+- The dollar figures are the ones Claude Code reports.
