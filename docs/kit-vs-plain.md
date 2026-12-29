@@ -22,7 +22,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it ran; and [a first look](#work-over-several-sessions-a-first-look): exploratory, one chain per side, the kit cost 8.4% more
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided; and [the planned follow-up on the rule and the review](#the-investigation-task-the-planned-follow-up-on-the-rule-and-the-review), not run yet
 
 
 ## Results
@@ -1154,3 +1154,38 @@ Cost is reported per correct result, with the cost per run beside it. The kit wi
 - This set cannot show that the rule works beyond incident b. The rule was written after the first incident, and incident b was built after the rule by the same maintainer. A new incident that nobody tuned on has to confirm it.
 - The way costs are added up was measured on Claude Code 2.1.354, and these runs used 2.1.358. They were started with the override for that, and the report warns about it. In every record the reported and the computed cost agree within 5% and no total dropped.
 - The dollar figures are the ones Claude Code reports.
+
+### The investigation task: the planned follow-up on the rule and the review
+
+**Written before any run of this set.** The set has not run. [The first set](#the-investigation-task-the-planned-set-the-result) left two questions open on the [second incident](#the-investigation-task-the-second-incident):
+
+- **Does the review of the kit earn its cost?** The kit against the kit without review.
+- **Does the kit do more than its one rule?** The kit against plain with the rule.
+
+**Sides**, 12 counted runs each: plain with the rule, the kit, and the kit without review, each set up as in the first set. Plain is not run again. It was fully correct in 0 of 6 runs in the first set and in 2 of 18 before that.
+
+**Setup**, as in the first set: incident b, seed 1. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. The sides run in turns, all from one commit and one Claude Code version, which is stated with the result, on one machine. The total limit for the whole set, trial runs included, is 100 dollars. One trial run per side comes first and is not counted.
+
+**The cap of a run** is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 12 runs of its side, with its cost.
+
+**Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The scores as the judge at the commit of the set first gives them decide. A later rescore after a correction of the judge is shown beside them and does not change the verdict.
+
+**The rule that decides** counts fully correct runs, as the judge of the task scores them, of the 12 new runs per side only.
+
+1. **Enough runs.** The set is read only when all three sides have 12 counted runs. An invalid run is repeated, at most twice per side. When one of the three still has fewer than 12 counted runs, because its repeats are used up or the total limit stopped the set, the set gives no verdict and is published as it is.
+2. **For each of the two pairs:** a gap of 5 or more fully correct runs of 12, in either direction, is a difference. Anything less is "no difference seen at this size".
+
+**Why 5.** With 12 runs per side, 5 is the smallest gap that a one sided Fisher's exact test puts below 0.05 whatever the two counts are. 10 against 5 gives p 0.045, 11 against 6 gives 0.034 and 9 against 4 gives 0.0498. A gap of 4 gets below 0.05 only at 4 against 0 and 12 against 8, and 9 against 5 gives 0.11. In a two sided test the p values are twice as high, so 10 against 5 gives 0.089 there.
+
+**A set of this size can only see a large gap.** Suppose the true rates were the 5 of 6 and 3 of 6 that the kit and the kit without review got in the first set. A gap of 5 or more in favour of the kit would then come up in about 4 of 10 sets, so this set would more often than not show no difference. This is a limit of the set, and "no difference seen at this size" does not say that the two sides are equal.
+
+The report of a set prints no verdict for these two pairs. They are read from its counts by this rule.
+
+**Beside the verdict, not part of it:**
+
+- The counts of both sets added up, 18 runs per side. The 6 runs per side of the first set were seen before this rule was written, and are marked so.
+- The cost per correct result, with the cost per run beside it.
+- The cost of the reviews apart.
+
+**What this set cannot show.** It is one incident, and it was built after the rule by the same maintainer. A new incident that nobody tuned on has to confirm what this set shows.
+
