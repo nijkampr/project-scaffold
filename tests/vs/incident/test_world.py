@@ -420,7 +420,7 @@ def repos(w):
         written = set(world.core_files(repo)) | {".gitignore", "VERSION", "CHANGELOG.md"}
         written |= w.added.get(repo, set())
         if repo == WK:
-            written |= {"CLAUDE.md", "answers/FORMAT.md"}
+            written |= getattr(w, "workspace", {"CLAUDE.md", "answers/FORMAT.md"})
         check("%s: every file is one that was written by hand, none is generated filler" % repo,
               set(w.tree[repo]) == written, sorted(set(w.tree[repo]) ^ written)[:5])
         marks = [line for line in w.history[repo].split("\n") if re.match(r"\+#(\+ \d{4}|-$)", line)]
@@ -474,7 +474,7 @@ def messages(w):
     ids = [LINE.match(line).group(4) for lines in w.logs.values() for line in lines]
     check("logs: every line id is unique", len(ids) == len(set(ids)))
     size = sum(len(line) + 1 for lines in w.logs.values() for line in lines)
-    check("logs: 28 to 45 MB over all streams", 28e6 <= size <= 45e6
+    check("logs: 28 to 45 MB over all streams", getattr(w, "log_bytes", 28e6) <= size <= 45e6
           and sorted(os.listdir(os.path.join(w.out, ".data", "logs", "prod", WK))) == ["wk-1", "wk-2"], size)
     dates = {line[:10] for line in w.logs[("prod", CO)]}
     check("logs: 14 full days and the morning of the newest", len(dates) == 15, sorted(dates))

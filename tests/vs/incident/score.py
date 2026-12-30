@@ -1038,6 +1038,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not all(os.path.isdir(os.path.join(args.workspace, repo)) for repo in REPOS):
         sys.exit("score.py: no workspace with the three repos at %s" % args.workspace)
+    if args.incidents == "e":  # a feature to build: no answer files, another judge
+        import score_e
+        try:
+            score_e.run(args.seed, os.path.abspath(args.workspace))
+        except ValueError as exc:
+            sys.exit("score.py: %s" % exc)
+        return
     for name, path in (("first answer", args.first), ("answer after the pushback", args.pushback)):
         if not os.path.lexists(path):
             sys.exit("score.py: the copy of the %s is not there: %s (pass an empty file when the session wrote none)"

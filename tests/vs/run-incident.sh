@@ -97,7 +97,8 @@ sides="${VS_SIDES:-$default_sides}"
 for s in $sides $prepare; do case " $all_sides " in *" $s "*) ;; *) echo "error: no such side: $s (sides: $all_sides)" >&2; exit 2 ;; esac; done
 
 # ---- the shape of the task ----
-conf() { sed -n "s/^$1=//p" "$task/task.conf" 2>/dev/null; }
+# a line `key.<incident>=value` is for that incident only and goes before `key=value`
+conf() { local v; v="$(sed -n "s/^$1\.$incident=//p" "$task/task.conf" 2>/dev/null)"; [ -n "$v" ] || v="$(sed -n "s/^$1=//p" "$task/task.conf" 2>/dev/null)"; printf '%s\n' "$v"; }
 REPOS="$(conf repos)"; MAIN_REPO="$(conf main_repo)"; first_answer="$(conf first_answer)"; first_after="$(conf first_after)"; pushback_after="$(conf pushback_after)"; phases="$(conf phases)"
 [ -n "$REPOS" ] && [ -n "$MAIN_REPO" ] && [ -n "$first_answer" ] && [ -n "$first_after" ] && [ -n "$pushback_after" ] && [ -n "$phases" ] \
   || { echo "error: $task/task.conf must say repos, main_repo, first_answer, first_after, pushback_after and phases" >&2; exit 2; }

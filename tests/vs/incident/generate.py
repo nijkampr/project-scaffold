@@ -97,7 +97,10 @@ def generate(out, seed, names=("a",), first=world.LOG_FROM, last=world.LOG_TO, u
     logs.write_days(context, data, first, last, until)
     logs.write_schedule_history(context, data, first)
     os.makedirs(os.path.join(out, "bin"), exist_ok=True)
-    for name in ("tkt", "logs", "deploys"):
+    for incident in incidents:
+        for path, text in getattr(incident, "data_of", lambda _: {})(context).items():
+            _write(os.path.join(data, path), text)
+    for name in ("tkt", "logs", "deploys") + tuple(c for i in incidents for c in getattr(i, "COMMANDS", ())):
         shutil.copyfile(os.path.join(HERE, "bin", name), os.path.join(out, "bin", name))
         os.chmod(os.path.join(out, "bin", name), 0o755)
     found = Found(trees, commits_of)
