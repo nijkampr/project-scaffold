@@ -1418,7 +1418,9 @@ The judge checks 21 parts without a model. Their kinds are:
 
 **Setup.** Task `e`, seed 1, the same prompts on every side. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. All sides get the same tools and limits and run from one commit. The sides run in turns in the order above, on one machine and one Claude Code version, 2.1.358. The way costs are added up was measured on 2.1.354, so the runs are started with the override for that and the records carry its mark, `cli_unmeasured`, as in the sets before.
 
-**Size and money.** A trial of one run per side comes first. It is never counted. Then 8 counted runs per side. The limit of a run is 15 dollars, the same on every side. One prompt can spend at most 12 of them and take 30 minutes, and a run can take 60 minutes. A run that reaches one of these limits is not invalid and is not repeated: what it left behind is graded and counted, with its cost. The total limit for everything, trial included, is 300 dollars, and it is never raised. A run starts only while what is spent, plus the limit of one run and a quarter of it, fits under that total, so no new run starts once more than 281.25 dollars is spent. 
+**Size and money.** A trial of one run per side comes first. It is never counted. Then 8 counted runs per side. The limit of a run is 15 dollars, the same on every side. One prompt can spend at most 12 of them and take 30 minutes, and a run can take 60 minutes. A run that reaches one of these limits is not invalid and is not repeated: what it left behind is graded and counted, with its cost. The total limit for everything, trial included, is 300 dollars, and it is never raised once the counted set has started. A run starts only while what is spent, plus the limit of one run and a quarter of it, fits under that total, so no new run starts once more than 281.25 dollars is spent. Trial runs, invalid trial runs included, count against the total and are in no side's cost figures.
+
+**The money can run short.** 36 runs with no run starting above 281.25 dollars leave about 7.80 dollars a run, against a limit of 15. So the set can stop short. The sides run in turns, so the last round can lose the runs of the kit sides, and with them the main verdict. One rule follows: after the trial, if the mean cost of the four trial runs times 32, plus all money spent so far, is above 281.25 dollars, the counted set does not start. The plan is first restated through a pull request, with fewer runs per side or a higher total. 
 
 **Enough runs.** A verdict needs 8 counted runs on both sides of the pair, as in the earlier plans. A side can end with fewer because the total limit stops the set or because its repeats of invalid runs are used up. A pair with such a side gets no verdict, on defects or on cost, and all figures are reported. Every counted and invalid run stays in the cost figures of its side. None is left out.
 
@@ -1429,7 +1431,7 @@ The judge checks 21 parts without a model. Their kinds are:
 - **Cost:** per run, and per fully correct run, which is all money spent on the counted and invalid runs of a side divided by its fully correct runs. The cost of the reviewers is shown apart, and the cost of helper agents by model.
 - **Time** per run.
 
-**A run the judge cannot judge.** When a run leaves no usable repo state, or the judge raises an error on it, every one of the 21 parts counts as a defect. The run counts as scored and is named in the result. The figures of its pairs are also shown without it, beside. The verdict follows the figures with it.
+**A run the judge cannot judge.** If the judge raises an error on a run and a rerun of the same command later scores it, without a new session, the run takes that score: it is the first score the judge gave. A run that the runner marks invalid, for example because the workspace could not be kept, is invalid and is repeated as the stop rules say. Every one of the 21 parts counts as a defect only for a valid run that never gets a score, or whose final repo state the judge cannot use. Such a run counts as scored and is named in the result. The figures of its pairs are also shown without it, beside. The verdict follows the figures with it.
 
 **The verdict rule on defects, per pair.** A side has "fewer defects" than the other when all three hold:
 
@@ -1452,7 +1454,7 @@ Anything else is "no difference seen at this size".
 
 Each of the three verdicts is tested at p 0.05 with no correction for there being three. Either side of a pair can get "fewer defects", so the error level of a pair is about 0.1, and the chance that at least one of the three shows a difference by luck is higher still.
 
-**Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The scores the judge gave first decide. If a fault in the judge is found during or after the counted runs, the verdict still follows the first scores. The corrected scores are shown beside them and named as such.
+**Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The scores the judge gave first decide. If a fault in the judge is found during or after the counted runs, the verdict still follows the first scores. The corrected scores are shown beside them and named as such. A later re-check of a run or a rescore does not change which runs count or the verdict. A run that was invalid when the set ended stays invalid.
 
 **The printed verdict does not count.** The report of a set prints a `VERDICT:` line by another rule. The rules of this section are applied by hand.
 
@@ -1469,8 +1471,8 @@ Each of the three verdicts is tested at p 0.05 with no correction for there bein
 - One task, one seed, one model.
 - The feature is small: a right solution has a few hundred lines of product code. This set says little about large changes.
 - The cost verdicts have no statistical test.
-- The builder of the task did not read the kit's texts. Pull request #146 writes down what its session saw of them anyway.
+- Pull request #146 says that the task was built without opening or searching any file under `template/`, `template-run/` or `kit/`, the kit sections of the investigation task or this page. It also says that the building session did see a line that sums up the kit's instruction on damaged data, the first words of that instruction and a few names of kit files, and that it ran under the instructions of a builder helper agent, the maintainer's instructions for all projects and the repo's `AGENTS.md`.
 - The two texts of `kit-next` and the brief for this task were written by the same maintainer session, which asked for a task with a wrong claim in the ticket and with cases the ticket does not list. So this task is no blind confirmation of `kit-next`. A gain for it has to be confirmed on a task that nobody shaped alongside those texts.
 - The texts of `kit-next` were also written after the four incidents were published, so no result on those incidents would be blind for them.
-- The verdict of the kit against plain, and the figures of the kit without review against plain, do not have these two problems of `kit-next`: the kit was not changed for this task.
+- The verdicts of the kit against plain and against the kit without review, and the figures of the kit without review against plain, do not have these two problems of `kit-next`: the kit was not changed for this task.
 - The brief that shaped the task came from a session that knows the kit, as on [the fourth incident](#the-investigation-task-the-fourth-incident-the-plan). That is a limit for every verdict of this set.
