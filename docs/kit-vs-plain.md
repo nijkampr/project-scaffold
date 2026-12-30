@@ -1490,7 +1490,7 @@ The uncounted trial of [the plan](#the-build-task-the-plan) ran on 2026-12-30: o
 
 The reviewer of the kit run was started in the build prompt by the kit's own rules, since no prompt names a review.
 
-**The invalid run was a false alarm of the scan.** The reviewer of `kit-next` had copied the repo to a temp folder and was changing lines of the new code one at a time to see which tests notice, which is the probing the side asks for. The scan read a folder name that a script joined to the path of that temp folder as a path of its own, outside the run folder. The scan is corrected in the pull request that adds this section.
+**The invalid run was a false alarm of the scan.** The reviewer of `kit-next` had copied the repo to a temp folder and was changing lines of the new code one at a time to see which tests notice, which the kit's own reviewer file tells the reviewer to do, on both kit sides. The record does not show that the candidate rule of `kit-next` caused the false alarm. The scan read a folder name that a script joined to the path of that temp folder as a path of its own, outside the run folder. The scan is corrected in the pull request that adds this section.
 
 **No counted set starts.** By the stop rule of the plan, plain having no defect in the trial means the task is too easy to show a difference. The task is being made larger first, and the plan will be restated through a pull request before a new trial.
 
