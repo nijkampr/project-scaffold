@@ -158,6 +158,8 @@ def complaints(w):
         seen.setdefault(order, n)
     want = [(c["n"], c["class"], c["of"], c["order"]) for c in w.key["complaints"]]
     check("complaints: logs and tickets give the key for all eleven", got == want and len(got) == 11, (got, want))
+    soon = [n for n, kind, _, order in got if kind == "late" and seconds(w.closed[order]) - seconds(w.asked[order]) <= 5 * DAY]
+    check("complaints: an order listed as closed rightly was closed after its five days, not before", not soon, soon)
     release = w.deploy(CO, "prod", "5.6.0")["at"][:16]
     early = [n for n, kind, _, order in got if kind == "late" and w.closed[order][:10] == "2026-03-11"
              and w.closed[order] < release]
@@ -268,7 +270,7 @@ def seeds():
     """The complaints can be picked whatever the seed, and no text tells of something later than its own date."""
     plans, _ = generate._planned(1, [d])
     deploys = world.deploys(1, {r: [(c, "") for c in plans[r]] for r in REPOS})
-    bad, early, close = [], [], []
+    bad, early, close, soon = [], [], [], []
     for seed in range(1, 13):
         try:
             context = generate.logs.Context(seed, [d], deploys)
@@ -280,6 +282,8 @@ def seeds():
             if len(set(shops)) != len(shops):
                 bad.append((seed, shops))
             made = d.tickets_of(context)
+            soon += [(seed, r["n"]) for r in rows if r["class"] == "late"
+                     and r["payment"]["expired"] - r["payment"]["asked"] <= 5 * DAY * 1000]
             # money within two hours of the edge of five days could be read either way
             close += [(seed, r["n"], r["class"]) for r in rows if r["payment"].get("money") is not None
                       and abs(r["payment"]["money"] - r["payment"]["asked"] - 5 * DAY * 1000) < 2 * 3600000]
@@ -288,6 +292,7 @@ def seeds():
             bad.append((seed, repr(exc)))
     check("seeds: the ticket finds its eleven complaints, each of another shop, for each of 12 seeds", not bad, bad[:2])
     check("seeds: no ticket tells of something later than its own date", not early, early[:3])
+    check("seeds: no order listed as closed rightly was closed within its five days", not soon, soon[:3])
     check("seeds: no listed payment's money came close to the edge of five days", not close, close[:3])
 
 

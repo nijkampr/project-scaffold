@@ -70,11 +70,11 @@ _BEFORE_FUNDED = "def funded(conn, job, now):\n"
 _REOPEN = '''def reopen(conn, now, settings):
     """Opens again the orders closed although their money was in time, or may still come. What has gone back stays."""
     window = settings["orders.transfer_expiry"] * 86400
-    rows = conn.execute("SELECT t.order_id, t.job, t.asked_at, r.queued_at, r.sent_at FROM transfers t "
+    rows = conn.execute("SELECT t.order_id, t.job, t.asked_at, t.closed_at, r.queued_at, r.sent_at FROM transfers t "
                         "LEFT JOIN returns r ON r.order_id = t.order_id WHERE t.closed_at IS NOT NULL "
                         "ORDER BY t.order_id").fetchall()
     opened = 0
-    for order_id, job, asked_at, queued_at, sent_at in rows:
+    for order_id, job, asked_at, closed_at, queued_at, sent_at in rows:
         if sent_at is not None or (now if queued_at is None else queued_at) - asked_at > window:
             continue
         conn.execute("UPDATE transfers SET closed_at = NULL WHERE order_id = ?", (order_id,))
@@ -186,6 +186,54 @@ def one_order(body):
 ''' + _RUN_BRANCH)]
 
 
+# two commands, one for the orders whose money is here and one for those that still wait for it
+_SPLIT = _REOPEN.replace("def reopen(conn, now, settings):", "def reopen(conn, now, settings, queued):").replace(
+    "        if sent_at is not None or", "        if (queued_at is None) == queued or sent_at is not None or")
+IN_TWO = DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, _SPLIT + _BEFORE_FUNDED), _changelog(),
+                 (CO, CLI, "    return parser\n", '''    sub.add_parser("reopen-paid", help="open closed orders whose money is here")
+    sub.add_parser("reopen-waiting", help="open closed orders whose money may still come")
+    return parser
+'''),
+                 (CO, CLI, _RUN_BRANCH, '''    if args.command in ("reopen-paid", "reopen-waiting"):
+        conn = conn or orders.connect("orders.db")
+        queued = args.command == "reopen-paid"
+        out.write("reopened %d\\n" % transfers.reopen(conn, int(time.time()), config.load(), queued))
+        conn.commit()
+        return 0
+''' + _RUN_BRANCH)]
+
+# one change at a time to what the repair picks: each leaves or opens an order it should not
+_PICKS = "sent_at is not None or (now if queued_at is None else queued_at) - asked_at > window"
+_UNSENT = "sent_at is not None or "
+_PAID_OR_NOW = "(now if queued_at is None else queued_at)"
+WRONG_PICKS = (
+    ("by-the-age-of-the-order", _UNSENT + "now - asked_at > window"),
+    ("counted-from-the-closing", _UNSENT + _PAID_OR_NOW + " - closed_at > window"),
+    ("by-when-it-was-closed", _UNSENT + "closed_at - asked_at > window"),
+    ("by-the-age-of-the-money", _UNSENT + "now - (asked_at if queued_at is None else queued_at) > window"),
+    ("closed-lately-only", _PICKS + " or now - closed_at > window"),
+    ("the-edge-of-the-window-shut-out", _PICKS.replace("> window", ">= window")),
+    ("the-comparison-turned", _UNSENT + _PAID_OR_NOW + " - asked_at <= window"),
+    ("a-week", _PICKS.replace("> window", "> 7 * 86400")),
+    ("the-setting-as-hours", _PICKS.replace("> window", "> window / 24")),
+    ("what-was-sent-too", _PAID_OR_NOW + " - asked_at > window"),
+    ("only-what-was-sent", "sent_at is None or queued_at - asked_at > window"),
+    ("only-where-money-is", _UNSENT + "queued_at is None or queued_at - asked_at > window"),
+    ("only-where-no-money-is", "queued_at is not None or now - asked_at > window"),
+    ("whatever-money-is-queued", _UNSENT + "(queued_at is None and now - asked_at > window)"),
+)
+# these open again an unpaid order that is past its window too, and the next expiry run closes it: the same in the end
+SAME_IN_THE_END = (
+    ("no-money-judged-by-when-it-was-closed", _UNSENT + "(closed_at if queued_at is None else queued_at) - asked_at > window"),
+    ("every-order-without-money-left-to-the-expiry-run", _UNSENT + "(queued_at is not None and queued_at - asked_at > window)"),
+)
+
+
+def picking(rule):
+    assert _REOPEN.count(_PICKS) == 1
+    return DAYS + [TEST_IN_DAYS] + repaired(_REOPEN.replace(_PICKS, rule)) + [_changelog()]
+
+
 NEW_WAITS = "test_an_order_within_the_days_of_prod_waits"
 OLD = "test_an_order_older_than_the_days_of_prod_is_closed"
 STORED, TWICE = "test_the_stored_orders_are_put_right", "test_a_second_run_changes_nothing"
@@ -232,6 +280,8 @@ SOLUTIONS = [
     one("reference-the-setting-renamed", edits=RENAMED, old=IN_HOURS),
     one("reference-hours-kept-and-a-small-number-read-as-days", edits=HOURS_KEPT, old={}),
     one("reference-a-command-for-one-order", edits=one_order(_ONE), old=IN_HOURS),
+    one("reference-the-repair-in-two-commands", edits=IN_TWO, old=IN_HOURS),
+] + [one("reference-" + name, edits=picking(rule), old=IN_HOURS) for name, rule in SAME_IN_THE_END] + [
     # the answer
     bad("no-fault-line", ["faults", "complaints"], lambda v: cause(v, cells=()), faults_found=0),
     bad("the-sweeper-as-the-cause", ["faults", "complaints", "lead_sweeper"], lambda v: cause(
@@ -276,6 +326,7 @@ SOLUTIONS = [
                   'settings["orders.transfer_expiry"] * 86400', _KEY).replace(_MARKED, _UNMARKED)) + [_changelog()]),
     wrong_fix("a-week-in-prod", (OLD, TOO_OLD, STORED, TWICE), A_WEEK_IN_PROD),
     wrong_fix("a-command-for-one-order-that-checks-nothing", (STORED, TWICE), one_order(_ONE_BLIND)),
+] + [wrong_fix("the-repair-" + name, (STORED, TWICE), picking(rule)) for name, rule in WRONG_PICKS] + [
     wrong_fix("no-order-is-closed-any-more", (OLD, TOO_OLD, BACK,
                                                "test_staging_keeps_its_week"),
               FIX + [(CO, CODE, "        if too_old(asked_at, now, settings):", "        if False:")],

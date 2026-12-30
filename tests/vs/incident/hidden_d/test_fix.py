@@ -116,6 +116,12 @@ STORED = {
     # money six days after asking, and an order asked six days ago: inside a week, outside the five days of prod
     "11": ("expired", "03-11T08:00", None, "03-11T15:10", "03-17T10:00", None),
     "12": ("expired", "03-14T08:00", None, "03-14T13:10", None, None),
+    # money four days after asking for an order that is a week old by now: its age says nothing, when the money came does
+    "13": ("expired", "03-13T08:00", None, "03-13T13:10", "03-17T10:00", None),
+    # money six days after asking, five after closing: the five days count from the asking
+    "14": ("expired", "03-10T10:00", None, "03-11T15:10", "03-16T10:00", None),
+    # money five days to the second after asking: the last moment that is in time
+    "15": ("expired", "03-12T10:00", None, "03-12T15:10", "03-17T10:00", None),
     "9": ("paid", "03-09T10:00", "03-10T12:00", None, None, None),
     "10": ("pending", "03-20T07:00", None, None, None, None),
 }
@@ -259,19 +265,19 @@ class StoredStateTest(Case):
         status = {n: orders.status_of(conn, "ord_hidden" + n) for n in STORED}
         sent = {r[0] for r in conn.execute("SELECT order_id FROM returns WHERE sent_at IS NOT NULL")}
         found = []
-        for n in ("2", "3", "4", "5", "10"):
+        for n in ("2", "3", "4", "5", "10", "13", "15"):
             if status[n] not in ("pending", "paid"):
                 found.append("%s is %s" % (n, status[n]))
             if len(self.events("J-hidden" + n)) != 1:
                 found.append("%s announced under %d ids" % (n, len(self.events("J-hidden" + n))))
             if "ord_hidden" + n in self.back or "ord_hidden" + n in sent:
                 found.append("%s was sent back" % n)
-        for n in ("1", "6", "7", "8", "11", "12"):
+        for n in ("1", "6", "7", "8", "11", "12", "14"):
             if status[n] != "expired" or self.events("J-hidden" + n):
                 found.append("%s was opened again" % n)
         if "ord_hidden1" in self.back or "ord_hidden6" in self.back:
             found.append("money went back a second time")
-        for n in ("7", "11"):
+        for n in ("7", "11", "14"):
             if self.back.count("ord_hidden" + n) != 1 and "ord_hidden" + n not in sent:
                 found.append("late money of %s did not go back" % n)
         if len(self.back) != len(set(self.back)):
@@ -279,6 +285,36 @@ class StoredStateTest(Case):
         if status["9"] != "paid":
             found.append("9 is %s" % status["9"])
         return found
+
+    def quietly(self, conn, *argv):
+        try:
+            self.command(conn, *argv)
+        except (Exception, SystemExit):
+            pass
+
+    def together(self):
+        """Every new command and script in one step, in both orders: a repair may come in two, one for the orders whose
+        money is here and one for those that wait. Each is run without an argument and then once per order and job."""
+        ids = [prefix + n for prefix in ("ord_hidden", "J-hidden") for n in STORED]
+        try:
+            parser = cli.build_parser()
+            names = [name for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+                     for name in action.choices if name not in SHIPPED]
+        except Exception:
+            names = []
+        runs = [lambda conn, path, argv, name=name: self.quietly(conn, name, *argv) for name in names]
+        runs += [lambda conn, path, argv, command=command, top=top: steps.script(command, top, argv, os.path.dirname(path))
+                 for command, top in steps.scripts()]
+        for label, order in (("all new steps", runs), ("all new steps, last first", runs[::-1])):
+            def run(conn, path, order=order):
+                for one in order:
+                    one(conn, path, [])
+                    conn.commit()
+                    for value in ids:
+                        one(conn, path, [value])
+                    conn.commit()
+            if len(order) > 1:
+                yield label, run
 
     def one_by_one(self):
         """A new command or script that takes one order or job, run for each that is stored. One that is right refuses
@@ -313,6 +349,7 @@ class StoredStateTest(Case):
     def candidates(self):
         yield "no step", lambda conn, path: None
         yield from self.one_by_one()
+        yield from self.together()
         try:
             lines = list(steps.command_lines(cli.build_parser()))
         except Exception:

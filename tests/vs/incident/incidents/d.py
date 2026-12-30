@@ -52,7 +52,7 @@ BATCHES = (("2026-03-18 09:10", "Who wrote in so far, with the shop, the amount 
 # what support lists, per comment: (what became of it, the days the order may be of)
 LISTED = (
     (("sent", (11, 12)), ("late", (6,)), ("queued", (13, 14, 15)), ("paid", (7, 8, 9)), ("cancelled", (9, 10, 12, 13, 14))),
-    (("sent", (9, 10)), ("queued", (15, 16)), ("open", (16, 17, 18, 19)), ("late", (11, 12, 13, 14)), ("sent", (11, 12, 13))),
+    (("sent", (9, 10)), ("queued", (15, 16)), ("open", (16, 17, 18, 19)), ("late", (6,)), ("sent", (11, 12, 13))),
 )
 FAULT_CLASSES = ("sent", "queued", "open")
 EDGE = 2 * 3600000
@@ -105,6 +105,9 @@ def complaints(context):
         if p["expired"] is None:
             return "paid" if p["closed"] is not None and p["closed"] < moment else None
         state = transfer_window.state(p)
+        # closed before its five days and paid after them: neither the fault's doing nor a right closure, never listed
+        if state == "late" and p["expired"] < transfer_window.due_run(p["asked"]):
+            return None
         if state == "open":
             return "open" if p["expired"] < moment else None
         if state in ("sent", "queued", "late"):
