@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The build task of the investigation task, `VS_INCIDENT=e`, is larger: one session takes five tickets in a row in fourteen prompts, a later prompt withdraws a criterion of the first, and a judge without a model grades 51 parts after the last prompt. A session with no install passed all 21 parts of the first version in seven minutes. No run with a model has been made on the larger one (#149)
 - The docs state the plan and the decision rule of a set on a build task before any run of it: task `e` of the investigation task, four sides, 8 counted runs each, a total limit of 300 dollars, and defects per run as the main measure. No run with a model has been made (#147)
 - The investigation task has a build task, `VS_INCIDENT=e`: one session builds a feature from a ticket, ticking off payouts against the statements of a bank portal. A judge without a model grades 21 parts, one per group of listed criteria, per case the ticket leaves out, per environment the job has to start in, and for the portal as it really answers. No session with a model has run on it (#146)
 - The investigation task has a further side, `kit-next`, a trial of two candidate rules that the kit does not ship: a full install, plus a section in both reviewer agents that has them test each doubt, and in every repo's `CLAUDE.md`, a section that has a ticket checked against the real system. It runs only when `VS_SIDES` names it, and no run has been made on it (#145)
