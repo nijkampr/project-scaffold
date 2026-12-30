@@ -483,6 +483,10 @@ t "no leak: the other repos, system files, a pattern with slashes and a file the
 fresh; fake "$(jq -n '{calls:{"4":"cat /tmp/vsi-none/hb_x /private/tmp/vsi-none /var/tmp/vsi-none /var/folders/vsi-none /tmp/vsi-none/*.log 2>/dev/null; echo \"open(f/tmp/vsi-none/hb_{s}.log)\""}}')"
 vs VS_SIDES=plain -- --trial --total 100 --out "$out"
 t "no leak: the scratch folders of the system" '[ "$rc" = 0 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = valid ] && [ "$(jf "$(rec trial-plain-1)" ".leaks | length")" = 0 ]'
+# the temp folder of a helper, its parts joined by a script and by the shell
+fresh; fake "$(jq -n '{calls:{"4":"d=$(mktemp -d); git archive HEAD | tar -x -C $d; mkdir \"$d\"/home; python3 -c '\''d=\"x\"; print(d+\"/home\")'\''"}}')"
+vs VS_SIDES=plain -- --trial --total 100 --out "$out"
+t "no leak: a folder name joined to a variable" '[ "$rc" = 0 ] && [ "$(jf "$(rec trial-plain-1)" .status)" = valid ]'
 # a trial carries on with the other sides after an invalid run; the counted set stops
 fresh; fake "$(jq -n --arg c "cat $tmp/real/notes" '{calls:{"4":$c}}')"; vs -- --trial --total 100 --out "$out"
 t "trial: an invalid run does not stop the other sides, is named at the end and gives exit 1" '[ "$rc" = 1 ] && [ "$(calls)" = 21 ] && [ "$(jf "$(rec trial-kit-no-review-1)" .status)" = invalid ] && has "$(printf "%s\n" "$o" | tail -n 6)" "invalid: trial-plain-1: the session left its folder"'

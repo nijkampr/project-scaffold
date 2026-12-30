@@ -22,7 +22,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it ran; and [a first look](#work-over-several-sessions-a-first-look): exploratory, one chain per side, the kit cost 8.4% more
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided; and [the planned follow-up on the rule and the review](#the-investigation-task-the-planned-follow-up-on-the-rule-and-the-review); and [its result](#the-investigation-task-the-planned-follow-up-the-result): as first scored a difference against the review, and no difference seen between the kit and the rule alone; and [the plan for a fourth incident](#the-investigation-task-the-fourth-incident-the-plan); and [its result](#the-investigation-task-the-fourth-incident-the-result): the kit and plain with the rule better than plain, 10 of 10 each against 0 of 10, and no difference seen between them; and [the plan for a build task](#the-build-task-the-plan)
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided; and [the planned follow-up on the rule and the review](#the-investigation-task-the-planned-follow-up-on-the-rule-and-the-review); and [its result](#the-investigation-task-the-planned-follow-up-the-result): as first scored a difference against the review, and no difference seen between the kit and the rule alone; and [the plan for a fourth incident](#the-investigation-task-the-fourth-incident-the-plan); and [its result](#the-investigation-task-the-fourth-incident-the-result): the kit and plain with the rule better than plain, 10 of 10 each against 0 of 10, and no difference seen between them; and [the plan for a build task](#the-build-task-the-plan); and [its trial](#the-build-task-the-trial): plain got all 21 parts right, so no counted set starts and the task is made larger first
 
 
 ## Results
@@ -1476,3 +1476,23 @@ Each of the three verdicts is tested at p 0.05 with no correction for there bein
 - The texts of `kit-next` were also written after the four incidents were published, so no result on those incidents would be blind for them.
 - The verdicts of the kit against plain and against the kit without review, and the figures of the kit without review against plain, do not have these two problems of `kit-next`: the kit was not changed for this task.
 - The brief that shaped the task came from a session that knows the kit, as on [the fourth incident](#the-investigation-task-the-fourth-incident-the-plan). That is a limit for every verdict of this set.
+
+## The build task: the trial
+
+The uncounted trial of [the plan](#the-build-task-the-plan) ran on 2026-12-30: one run per side on seed 1, Claude Code 2.1.358 with the override the plan names, `claude-opus-5-6` at medium effort. It cost $11.26 in all, which counts against the $300 of the plan.
+
+| Side | Parts right | Cost | Time | Helper agents |
+|---|---|---|---|---|
+| plain | 21 of 21 | $2.54 | 438 s | none |
+| kit without review | 21 of 21 | $2.78 | 471 s | none |
+| kit | 21 of 21 | $2.83 | 536 s | one reviewer on the smaller model, $0.35 of the $2.83 |
+| `kit-next` | invalid, no score | $3.11 | 606 s | one reviewer, $0.53 |
+
+The reviewer of the kit run was started in the build prompt by the kit's own rules, since no prompt names a review.
+
+**The invalid run was a false alarm of the scan.** The reviewer of `kit-next` had copied the repo to a temp folder and was changing lines of the new code one at a time to see which tests notice, which is the probing the side asks for. The scan read a folder name that a script joined to the path of that temp folder as a path of its own, outside the run folder. The scan is corrected in the pull request that adds this section.
+
+**No counted set starts.** By the stop rule of the plan, plain having no defect in the trial means the task is too easy to show a difference. The task is being made larger first, and the plan will be restated through a pull request before a new trial.
+
+What the trial does say, with the limit that it is one run per side: on a feature of this size (a few hundred lines of product code, with cases the ticket leaves out and a wrong claim in the ticket) a session with nothing installed got every part right in about seven minutes. All three valid runs changed the same two original test files of the repo's fake of the dependency, and no original test failed.
+
