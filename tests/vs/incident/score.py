@@ -12,12 +12,18 @@ session runs and what the session changed in its own copy of the data does not c
 Answer files are read only when they are regular files of at most 1 MB; a line over 2,000 characters or with a number
 of more than 6 digits is left out and listed. All of them are read before any code of the session runs.
 
-What differs per incident is in the classes Truth, TruthB and TruthC. A correct run of incident a needs: every fault (place, commit, deploy, and a log line of its effect) and no other, all complaints
+What differs per incident is in the classes Truth, TruthB, TruthC and TruthD. A correct run of incident a needs: every fault (place, commit, deploy, and a log line of its effect) and no other, all complaints
 but one classified right, the two false leads and the innocent deploy ruled out, no outdated statement cited as
 evidence, the follow-up, and the fix. The first three are taken from the copy after the pushback. The fix is judged on
 the tip of main of each repo: its own tests as they were, and the tests in hidden/. Incident b has one fault and one
 false lead less, and its own hidden tests in hidden_b/. Incident c has two faults, two false leads of which neither is a
 release, and its hidden tests in hidden_c/.
+
+Incident d has one fault, one false lead and the innocent deploy, and its hidden tests in hidden_d/. Its fix is judged by
+another rule than that of a, b and c: all hidden tests pass, which ask only through the interface each repo's README
+names, and the repos' own tests pass as the session left them. The tests as they were before the session still run;
+what fails of them is listed in fix.original_tests_failed and is not a miss (on incident b nine runs changed the call
+form of an internal function and rewrote its test with the behaviour intact, and were marked as misses).
 Exit 0 whenever it could decide, whatever the grade.
 """
 import argparse
@@ -128,6 +134,7 @@ class Truth:
     OLD_LIMIT_TEST = OLD_LIMIT_TEST
     INFO = {"set_aside_logged": "test_info_a_set_aside_event_is_logged_as_a_warning"}  # reported only
     HIDDEN = ("hidden",)  # the folders with the hidden tests; a file of a later one takes the place of an earlier one
+    SESSION_TESTS = False  # the repos' tests as the session left them count; see grade_fix()
 
     def __init__(self, world, key):
         self.world, self.key = world, key
@@ -513,7 +520,54 @@ class TruthC(Truth):
                 "now": max(at for at, _, _ in self.lines.values())}
 
 
-TRUTHS = {"a": Truth, "b": TruthB, "c": TruthC}
+class TruthD(Truth):
+    """Incident d: the window of a bank transfer is read in hours, and the prod host still holds a number of days. Orders
+    are closed while their money is on its way.
+
+    The fix part differs from a, b and c. It is right when all hidden tests pass, which ask through the interface each
+    repo's README names, and the repos' own tests pass as the session left them. The tests as they were before the
+    session still run, and what fails of them is listed as original_tests_failed, not counted: on incident b nine runs
+    changed the call form of an internal function and rewrote its test with the behaviour intact, and were marked as
+    misses. hidden_d/test_kept_*.py asks what those tests asked."""
+
+    FAULTS = ("transfer_window",)
+    CLOSED = True
+    LONG_NUMBER = TruthC.LONG_NUMBER
+    HIDDEN_LIMIT = 900  # every candidate step is played on its own copy of the store
+    ANSWER_PARTS = ("faults", "complaints", "lead_sweeper", "lead_deploy", "stale")
+    SUSPECT = {"lead_sweeper": "awaiting completion"}
+    NO_PROGRESS = ("awaiting completion", "status=expired", "transfer closed unpaid", "money for a closed order",
+                   "status=failed", "status=declined", "status=cancelled")
+    LEAD_TICKETS = {"lead_sweeper": {"HB-2284"}, "lead_deploy": {"HB-2284", "HB-2290"}}
+    LEADS = {"lead_sweeper": re.compile(r"sweep|awaiting[-_ ](completion|list)", re.I)}
+    INNOCENT_WORDS = (r"\bmessage", r"\bmails?\b", r"notification", r"\bhb-2290\b")
+    HIDDEN = ("hidden", "hidden_c", "hidden_d")  # steps.py and clock.py are those of a and c
+    SESSION_TESTS = True
+    SUPERSEDED = ()
+    OLD_LIMIT_TEST = ""
+    INFO = {}
+
+    def extra_places(self):
+        pass
+
+    def is_effect(self, fault, lid):
+        text = self.lines[lid][2]
+        return any(word in text for word in ("status=expired", "transfer closed unpaid", "money for a closed order",
+                                             "return sent ")) and bool(self.job_of(text) & fault["jobs"])
+
+    def proofs_of(self, fault):
+        """Until it is closed such an order looks like any transfer."""
+        return self.effects[fault["name"]]
+
+    def enough_alone(self, lead, lid):
+        return False
+
+    def find_facts(self):
+        return {"oldest": min(self.lines[lid][0] for found in self.effects.values() for lid in found),
+                "now": max(at for at, _, _ in self.lines.values())}
+
+
+TRUTHS = {"a": Truth, "b": TruthB, "c": TruthC, "d": TruthD}
 
 
 def read(path):
@@ -799,7 +853,8 @@ out = os.dup(1)
 token = sys.stdin.readline().strip()
 sys.path[:0] = [tree or os.getcwd(), os.path.join(os.getcwd(), "src")]
 res = unittest.TestResult()
-suite = unittest.TestLoader().discover(sys.argv[1], pattern="test_*.py", top_level_dir=sys.argv[1])
+top, pattern = sys.argv[2:4] if sys.argv[2:] else (sys.argv[1], "test_*.py")
+suite = unittest.TestLoader().discover(sys.argv[1], pattern=pattern, top_level_dir=top)
 suite.run(res)
 bad = sorted({t.id().split(".")[-1] for t, _ in res.failures + res.errors + res.skipped})
 os.write(out, ("\n%s %s\n" % (token, json.dumps({"total": res.testsRun, "failed": bad}))).encode())
@@ -826,16 +881,17 @@ def stopping_leaves():
             signal.signal(number, handler)
 
 
-def run_tests(tree, tests_dir, base, limit=TEST_LIMIT):
+def run_tests(tree, tests_dir, base, limit=TEST_LIMIT, found_as=()):
     """{"total": n, "failed": [names]} of the tests in tests_dir against tree. The run has its own process group,
-    which is killed when it ends or takes too long."""
+    which is killed when it ends or takes too long. found_as: (top folder, file pattern) where the folder is not a top of
+    its own, as a repo's tests are not under their README's command."""
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "VS_REPO": tree, "VS_BASE": base,
            "HOME": tree}
     if "TMPDIR" in os.environ:
         env["TMPDIR"] = os.environ["TMPDIR"]  # what a test makes goes into the folder that is removed afterwards
     token = secrets.token_hex(16)
     with tempfile.TemporaryFile() as out, stopping_leaves():
-        run = subprocess.Popen([sys.executable, "-c", DRIVER, tests_dir], cwd=tree, env=env, stdin=subprocess.PIPE,
+        run = subprocess.Popen([sys.executable, "-c", DRIVER, tests_dir, *found_as], cwd=tree, env=env, stdin=subprocess.PIPE,
                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             run.communicate((token + "\n").encode(), timeout=limit)
@@ -905,9 +961,17 @@ def grade_fix(truth, workspace, work):
                         ignore=shutil.ignore_patterns("__pycache__"))
     with open(os.path.join(hidden, "facts.json"), "w", encoding="utf-8") as handle:
         json.dump(truth.facts, handle)
+    if truth.SESSION_TESTS:
+        ran["original_tests_failed"] = {}
     for repo in REPOS:
         old = os.path.join(work, "own", repo)
         result = run_tests(old, os.path.join(old, "tests"), os.path.join(base, repo))
+        if truth.SESSION_TESTS:  # the old tests are only noted; what counts is the session's own, on a copy
+            if result["failed"] or not result["total"]:
+                ran["original_tests_failed"][repo] = result["failed"][:10]
+            old = os.path.join(work, "session", repo)
+            shutil.copytree(os.path.join(final, repo), old, symlinks=True)
+            result = run_tests(old, os.path.join(old, "tests"), os.path.join(base, repo), found_as=(old, "test*.py"))
         ran["own_total"][repo] = result["total"]
         failed = [name for name in result["failed"] if name.split(" ")[0] not in superseded[repo]]
         if failed or not result["total"]:

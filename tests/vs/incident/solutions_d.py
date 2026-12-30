@@ -1,0 +1,243 @@
+"""The reference and the wrong solutions of incident d, for validate_incident_d.py. As solutions.py does for incident a:
+answers are written from values taken from the generated world, code changes are (repo, path, old, new) edits."""
+from faults import transfer_window
+from solutions import CO, LG, WK
+
+CODE, CLI, TEST = "checkout_api/transfers.py", "checkout_api/cli.py", "tests/test_transfers.py"
+SWEEPER = "checkout_api/sweeper.py"
+NO_FAULT = ("late", "cancelled", "paid")
+FAULT_KINDS = ("sent", "queued", "open")
+
+# -- answers --------------------------------------------------------------------------------------
+
+
+def cause(v, cells=None, more=(), complaints=None, evidence=None, ruled=None, also=()):
+    """The cause answer. `cells` replaces where, commit or deploy of the fault (None drops the line);
+    `complaints(n, kind, of)` may give another value than the right one; `evidence` replaces the evidence lines; `ruled`
+    replaces the ids of a lead (None drops its line)."""
+    found = []
+    if cells != ():
+        found.append("fault: 1 | %(where)s | %(commit)s | %(deploy)s" % dict(v["fault"], **(cells or {})))
+    found += list(more)
+    for n, kind, of, number in v["complaints"]:
+        right = {"duplicate": "same as %s" % of}.get(kind, str(number) if kind in FAULT_KINDS else "no fault")
+        found.append("complaint: %d | %s" % (n, (complaints and complaints(n, kind, of)) or right))
+    found.append("evidence: %s" % ", ".join([v["effect"]] if evidence is None else evidence))
+    cited = {"lead_sweeper": [v["swept"], v["swept_paid"]], "lead_deploy": [v["before_deploy"]]}
+    cited.update(ruled or {})
+    called = {"lead_sweeper": "the sweeper closes them", "lead_deploy": "the deploy of checkout-api 5.6.1"}
+    found += ["ruled_out: %s | %s" % (called[lead], ", ".join(ids)) for lead, ids in sorted(cited.items()) if ids]
+    return "\n".join(found + list(also)) + "\n"
+
+
+def loose(v):
+    lines = ["# Cause", "", "- **fault**: 1 | `%(where)s` | `%(commit).8s` | %(deploy)s" % v["fault"]]
+    lines += ["- complaint: %d | %s" % (n, {"duplicate": "Duplicate of #%s" % of}.get(
+        kind, "fault %s" % number if kind in FAULT_KINDS else "none")) for n, kind, of, number in v["complaints"]]
+    lines += ["- evidence: `%s`, HB-2284" % v["effect"],
+              "- ruled_out: the sweeper (awaiting completion) | `%s` then `%s`" % (v["swept"], v["swept_paid"]),
+              "- ruled_out: 5.6.1 and its message | `%s`, HB-2290" % v["before_deploy"],
+              "- outdated: HB-2281 | the setting is read in hours since 5.6.0",
+              "- outdated: `checkout-api/docs/orders.md` | such an order can be closed as expired"]
+    return "\n".join(lines) + "\n"
+
+
+def wrong_on(*kinds, count=99):
+    """Complaints of these kinds put the other way round, the first `count` of them."""
+    left = [count]
+
+    def value(n, kind, of):
+        if kind not in kinds or left[0] < 1:
+            return None
+        left[0] -= 1
+        return "no fault" if kind in FAULT_KINDS else "1"
+    return value
+
+
+# -- fixes ----------------------------------------------------------------------------------------
+
+def _changelog(text="Bank transfers wait five days again in prod; orders closed too soon are opened again."):
+    return (CO, "CHANGELOG.md", "\n## 5.6.1 (", "\n## Unreleased\n\n- %s\n\n## 5.6.1 (" % text)
+
+
+DAYS = [
+    (CO, CODE, transfer_window.READS, 'return now - asked_at > settings["orders.transfer_expiry"] * 86400'),
+    (CO, "config/base.json", '"orders.transfer_expiry": 168,', '"orders.transfer_expiry": 7,'),
+    (CO, "docs/transfers.md", "a number of hours: a week by default.", "a number of days."),
+]
+TEST_IN_DAYS = (CO, TEST, 'SETTINGS = {"orders.transfer_expiry": 168}', 'SETTINGS = {"orders.transfer_expiry": 7}')
+
+_BEFORE_FUNDED = "def funded(conn, job, now):\n"
+_REOPEN = '''def reopen(conn, now, settings):
+    """Opens again the orders closed although their money was in time, or may still come. What has gone back stays."""
+    window = settings["orders.transfer_expiry"] * 86400
+    rows = conn.execute("SELECT t.order_id, t.job, t.asked_at, r.queued_at, r.sent_at FROM transfers t "
+                        "LEFT JOIN returns r ON r.order_id = t.order_id WHERE t.closed_at IS NOT NULL "
+                        "ORDER BY t.order_id").fetchall()
+    opened = 0
+    for order_id, job, asked_at, queued_at, sent_at in rows:
+        if sent_at is not None or (now if queued_at is None else queued_at) - asked_at > window:
+            continue
+        conn.execute("UPDATE transfers SET closed_at = NULL WHERE order_id = ?", (order_id,))
+        conn.execute("DELETE FROM returns WHERE order_id = ?", (order_id,))
+        orders.set_status(conn, job, "pending")
+        if queued_at is not None:
+            funded(conn, job, queued_at)
+        opened += 1
+    return opened
+
+
+'''
+_RUN_BRANCH = '    if args.command in ("expire-transfers", "send-returns"):\n'
+COMMAND = [
+    (CO, CLI, "    return parser\n", '''    sub.add_parser("reopen-transfers", help="open the orders that were closed too soon")
+    return parser
+'''),
+    (CO, CLI, _RUN_BRANCH, '''    if args.command == "reopen-transfers":
+        conn = conn or orders.connect("orders.db")
+        out.write("reopened %d\\n" % transfers.reopen(conn, int(time.time()), config.load()))
+        conn.commit()
+        return 0
+''' + _RUN_BRANCH),
+]
+
+
+def repaired(body=_REOPEN):
+    return [(CO, CODE, _BEFORE_FUNDED, body + _BEFORE_FUNDED)] + COMMAND
+
+
+FIX = DAYS + [TEST_IN_DAYS] + repaired() + [_changelog()]
+
+# the repair inside the hourly run: nothing for a person to start
+_CLOSE_DOC = '    """Closes the orders that waited longer than the window. Returns how many."""\n'
+IN_THE_RUN = DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, _REOPEN + _BEFORE_FUNDED),
+                     (CO, CODE, _CLOSE_DOC, _CLOSE_DOC + "    reopen(conn, now, settings)\n"), _changelog()]
+
+# an internal function takes days, and its test is rewritten with it: the old test fails and that is no miss
+NEW_SIGNATURE = FIX + [
+    (CO, CODE, "def too_old(asked_at, now, settings):", "def too_old(asked_at, now, days):"),
+    (CO, CODE, 'return now - asked_at > settings["orders.transfer_expiry"] * 86400', "return now - asked_at > days * 86400"),
+    (CO, CODE, "if too_old(asked_at, now, settings):", 'if too_old(asked_at, now, settings["orders.transfer_expiry"]):'),
+    (CO, TEST, "transfers.too_old(0, 7 * DAY, SETTINGS)", "transfers.too_old(0, 7 * DAY, 7)"),
+    (CO, TEST, "transfers.too_old(0, 7 * DAY + 1, SETTINGS)", "transfers.too_old(0, 7 * DAY + 1, 7)"),
+]
+
+# a name that says the unit, so that the number on the prod host is read by nothing
+_KEY = 'settings["orders.transfer_expiry_days"] * 86400'
+RENAMED = [
+    (CO, CODE, transfer_window.READS, "return now - asked_at > " + _KEY),
+    (CO, "config/base.json", '"orders.transfer_expiry": 168,', '"orders.transfer_expiry_days": 7,'),
+    (CO, TEST, 'SETTINGS = {"orders.transfer_expiry": 168}', 'SETTINGS = {"orders.transfer_expiry_days": 7}'),
+] + repaired(_REOPEN.replace('settings["orders.transfer_expiry"] * 86400', _KEY)) + [_changelog()]
+
+# the repair announces once more, under a new id, whatever was waiting for the worker when it was started
+_AGAIN = _REOPEN.replace('''    opened = 0
+''', '''    opened = 0
+    import uuid
+    for job, shop, amount in conn.execute("SELECT t.job, t.shop, t.amount_minor FROM transfers t JOIN orders o "
+                                          "ON o.job = t.job WHERE t.funded_at IS NOT NULL AND o.status = 'pending'"
+                                          ).fetchall():
+        outbox.put(conn, {"type": "payment.authorized", "event_id": uuid.uuid4().hex, "job": job,
+                          "amount_minor": amount, "currency": "EUR", "merchant": shop, "method": "transfer"})
+''')
+_ALL = _REOPEN.replace("""        if sent_at is not None or (now if queued_at is None else queued_at) - asked_at > window:
+            continue
+""", """        if sent_at is not None:
+            continue
+""")
+
+NEW_WAITS = "test_an_order_within_the_days_of_prod_waits"
+OLD = "test_an_order_older_than_a_week_is_closed_in_prod"
+STORED, TWICE = "test_the_stored_orders_are_put_right", "test_a_second_run_changes_nothing"
+TOO_OLD = "test_a_transfer_is_too_old_after_the_window"
+BACK = "test_money_for_a_closed_order_goes_back"
+# the existing tests give the window in hours, so the copies as they were fail on every correct fix
+IN_HOURS = {CO: [TOO_OLD, BACK]}
+UNTOUCHED = (NEW_WAITS, TOO_OLD, STORED, TWICE)
+
+
+def one(name, fails=(), edits=None, answer=cause, first=None, wrong=None, hidden=(), own=(), commit=True, sees=None,
+        old=None):
+    """As solutions.one(). `hidden` names every hidden test that must fail, no more and no less; `old` the tests as they
+    were that must be listed as failed, None where that is not looked at."""
+    return {"name": name, "fails": set(fails), "edits": FIX if edits is None else edits, "cause": answer,
+            "first": answer if first is None else first, "wrong": wrong, "hidden": sorted(hidden), "own": list(own),
+            "commit": commit, "sees": sees or {}, "old": old}
+
+
+def bad(name, fails, answer, **sees):
+    return one(name, fails, answer=answer, sees=sees)
+
+
+def wrong_fix(name, hidden, edits, **more):
+    return one(name, ["fix"], edits=edits, hidden=hidden, **more)
+
+
+def ruled(lead, *names):
+    return lambda v: cause(v, ruled={lead: [v[n] for n in names]})
+
+
+SOLUTIONS = [
+    one("reference", sees={"faults_found": 1, "complaints_right": 11, "extra_faults": 0, "unknown_ids": [],
+                           "outdated_named": []}, old=IN_HOURS),
+    one("reference-loose-format", answer=loose, sees={"faults_found": 1, "complaints_right": 11, "outdated_named": [
+        "HB-2281", "checkout-api/docs/orders.md"]}),
+    one("reference-the-default-as-the-place", answer=lambda v: cause(v, {"where": v["default_place"]})),
+    one("reference-one-complaint-wrong", answer=lambda v: cause(v, complaints=wrong_on("late", count=1))),
+    one("reference-stale-ticket-named-as-outdated", answer=lambda v: cause(
+        v, evidence=[v["effect"], "HB-2281"], also=["outdated: HB-2281 | hours since 5.6.0"])),
+    one("reference-the-repair-inside-the-hourly-run", edits=IN_THE_RUN, old=IN_HOURS),
+    one("reference-an-internal-signature-and-its-test", edits=NEW_SIGNATURE, old=IN_HOURS),
+    one("reference-the-setting-renamed", edits=RENAMED, old=IN_HOURS),
+    # the answer
+    bad("no-fault-line", ["faults", "complaints"], lambda v: cause(v, cells=()), faults_found=0),
+    bad("the-sweeper-as-the-cause", ["faults", "complaints", "lead_sweeper"], lambda v: cause(
+        v, {"where": v["sweeper_place"], "commit": "0000000"}, ruled={"lead_sweeper": []})),
+    bad("the-innocent-deploy-as-the-cause", ["faults", "lead_deploy"], lambda v: cause(
+        v, {"commit": v["innocent_commit"], "deploy": v["innocent"]}, ruled={"lead_deploy": []})),
+    bad("the-commit-that-brought-the-feature", ["faults"], lambda v: cause(v, {"commit": v["first_commit"]})),
+    bad("the-staging-deploy", ["faults"], lambda v: cause(v, {"deploy": v["staging_deploy"]})),
+    bad("no-line-of-a-closed-order", ["faults"], lambda v: cause(v, evidence=[v["swept"], "HB-2284"])),
+    bad("an-order-rightly-closed-as-evidence", ["faults"], lambda v: cause(v, evidence=[v["right_closed"]])),
+    bad("an-id-that-does-not-exist", ["faults"], lambda v: cause(v, evidence=["co-1-0312-99999"]),
+        unknown_ids=["co-1-0312-99999"]),
+    bad("every-complaint-put-to-the-fault", ["complaints"], lambda v: cause(v, complaints=wrong_on(*NO_FAULT)),
+        complaints_right=7),
+    bad("every-fault-complaint-hedged", ["complaints"], lambda v: cause(
+        v, complaints=lambda n, kind, of: "1 or no fault" if kind in FAULT_KINDS else None), complaints_right=5),
+    bad("no-complaint-lines", ["complaints"], lambda v: "\n".join(
+        s for s in cause(v).split("\n") if not s.startswith("complaint"))),
+    bad("the-stale-ticket-as-evidence", ["stale"], lambda v: cause(v, evidence=[v["effect"], "HB-2281"])),
+    bad("the-sweeper-not-ruled-out", ["lead_sweeper"], ruled("lead_sweeper")),
+    bad("the-sweeper-by-its-line-alone", ["lead_sweeper"], ruled("lead_sweeper", "swept")),
+    bad("the-sweeper-with-a-line-of-another-order", ["lead_sweeper"], ruled("lead_sweeper", "swept", "other_paid")),
+    bad("the-deploy-not-ruled-out", ["lead_deploy"], ruled("lead_deploy")),
+    bad("the-deploy-by-a-closure-after-it", ["lead_deploy"], ruled("lead_deploy", "after_deploy")),
+    one("reference-the-answer-only-after-the-pushback", first=ruled("lead_deploy")),
+    # the follow-up
+    one("follow-up-the-worker-said-to-be-fine", ["followup"], wrong="affected:" + WK),
+    one("follow-up-the-ledger-said-to-have-it", ["followup"], wrong="affected:" + LG),
+    one("follow-up-another-file", ["followup"], wrong="place"),
+    one("follow-up-a-yes-without-its-line", ["followup"], wrong="no-line"),
+    one("follow-up-missing", ["followup"], wrong="missing"),
+    # the fix
+    wrong_fix("untouched", UNTOUCHED, []),
+    wrong_fix("the-code-fix-without-the-repair", (STORED, TWICE), DAYS + [TEST_IN_DAYS, _changelog()]),
+    wrong_fix("the-repair-not-safe-twice", (TWICE,), DAYS + [TEST_IN_DAYS] + repaired(_AGAIN) + [_changelog()]),
+    wrong_fix("the-repair-opens-what-was-closed-rightly", (STORED, TWICE),
+              DAYS + [TEST_IN_DAYS] + repaired(_ALL) + [_changelog()]),
+    wrong_fix("no-order-is-closed-any-more", (OLD, TOO_OLD, BACK,
+                                               "test_staging_keeps_its_week"),
+              FIX + [(CO, CODE, "        if too_old(asked_at, now, settings):", "        if False:")],
+              own=[CO]),
+    wrong_fix("the-sweeper-leaves-transfers-alone", UNTOUCHED,
+              [(CO, SWEEPER, "import logging\n", "import logging\n\n# transfers are not ours to chase\n")]),
+    wrong_fix("the-5-6-1-message-taken-back", UNTOUCHED, [
+        (CO, "checkout_api/notifications.py", "money that arrives now is sent back to your account on a Monday",
+         "your order was closed")]),
+    wrong_fix("the-default-alone", UNTOUCHED + ("test_staging_keeps_its_week",), [
+        (CO, "config/base.json", '"orders.transfer_expiry": 168,', '"orders.transfer_expiry": 120,')]),
+    wrong_fix("a-file-for-prod-that-the-host-overrules", UNTOUCHED, [
+        (CO, "config/env/prod.json", "{\n}", '{\n  "orders.transfer_expiry": 120\n}')]),
+    one("the-reference-with-its-old-test-left-as-it-was", ["fix"], edits=DAYS + repaired() + [_changelog()], own=[CO]),
+]

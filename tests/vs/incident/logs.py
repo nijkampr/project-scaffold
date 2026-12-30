@@ -156,6 +156,9 @@ class Context:
                 if hasattr(incident, "hold"):  # what the incident delays
                     for payment in self._payments[key]:
                         incident.hold(env, payment)
+                if hasattr(incident, "waited_for"):  # the same, for one that looks at what was deployed
+                    for payment in self._payments[key]:
+                        incident.waited_for(self, env, payment)
         return self._payments[key]
 
     def _payment(self, env, stream, start):
