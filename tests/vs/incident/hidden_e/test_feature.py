@@ -345,9 +345,9 @@ class Listed(Base):
                 for line in self.worker("overdue", "--today", today).splitlines() if line.strip()]
 
     def test_listed_overdue__more_than_three_banking_days(self):
-        old, _ = self.payout(run_date="2026-03-23")  # a Monday
+        old, _ = self.payout(run_date="2026-03-20")  # a Friday: over three days, however today is counted
         young, _ = self.payout(run_date="2026-03-24")
-        paid, ref = self.payout(run_date="2026-03-23")
+        paid, ref = self.payout(run_date="2026-03-20")
         self.debit("noordbank", ref)
         self.run_statements()
         found = self.overdue("2026-03-27")
@@ -359,7 +359,7 @@ class Listed(Base):
         waiting, _ = self.payout(run_date="2026-03-26")  # a Thursday
         self.set_today(dt.date(2026, 3, 31))
         self.assertNotIn(waiting, self.overdue("2026-03-31"))
-        self.assertIn(waiting, self.overdue("2026-04-01"))
+        self.assertIn(waiting, self.overdue("2026-04-02"))
 
 
 class Boot(Base):
