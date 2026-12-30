@@ -11,6 +11,7 @@ FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "solutions_e_fi
 
 CLI, JOBS, DB = "settlement_worker/cli.py", "settlement_worker/scheduler/jobs.py", "settlement_worker/db.py"
 STATEMENTS, MATCHING = "settlement_worker/statements.py", "settlement_worker/matching.py"
+MIGRATE = "settlement_worker/migrate.py"
 SETTINGS, PORTAL = "settlement_worker/statement_settings.py", "settlement_worker/banks/portal.py"
 PAYOUTS, SCHEDULE, BASE = "settlement_worker/payouts.py", "config/schedule.json", "config/base.json"
 
@@ -18,6 +19,7 @@ PAYOUTS, SCHEDULE, BASE = "settlement_worker/payouts.py", "config/schedule.json"
 
 _DEFAULTS = (BASE, '  "log.level"',
              '  "statements.banks": [],\n  "statements.lookback_days": 3,\n  "statements.timeout": 10,\n'
+             '  "statements.split_banks": [],\n'
              '  "log.level"')
 _PLANNED = (SCHEDULE, '  "cleanup":',
             '  "bank-statements": {"days": "daily", "hour_utc": 6, "lookback_hours": 24},\n  "cleanup":')
@@ -27,6 +29,9 @@ _PARSERS = '''    three.add_argument("date")
     sub.add_parser("unmatched", help="debit lines that paid no payout")
     five = sub.add_parser("overdue", help="payouts still unpaid after three banking days")
     five.add_argument("--today", type=dt.date.fromisoformat)
+    sub.add_parser("migrate", help="bring the payouts table up to date").add_argument("--dry-run", action="store_true")
+    sub.add_parser("payout", help="one payout and its statement lines").add_argument("payout_id")
+    sub.add_parser("summary", help="the payouts of a run date").add_argument("--date", required=True)
 '''
 _DOCS = [
     ("README.md", "- `settlement_worker/reconcile.py` runs at night\n",
@@ -40,20 +45,25 @@ _DOCS = [
      "`worker bank-statements`, `unmatched` and `overdue` (HB-2157)\n"),
 ]
 
+_COLUMN = (DB, "    status TEXT NOT NULL DEFAULT 'sent'\n);\n",
+           "    status TEXT NOT NULL DEFAULT 'sent',\n    reference TEXT\n);\n")
+_LINES = (
+    "CREATE TABLE IF NOT EXISTS bank_lines (\n"
+    "    entry_id TEXT PRIMARY KEY,\n    bank TEXT NOT NULL,\n    booked_on TEXT NOT NULL,\n"
+    "    direction TEXT NOT NULL,\n    amount_minor INTEGER NOT NULL,\n    currency TEXT NOT NULL,\n"
+    "    payout_id TEXT,\n    remittance TEXT NOT NULL,\n    counterparty TEXT NOT NULL,\n"
+    "    instructed_minor INTEGER,\n    instructed_currency TEXT\n);\n")
+
 REFERENCE = [
     _DEFAULTS, _PLANNED,
-    (DB, "    status TEXT NOT NULL DEFAULT 'sent'\n);\n",
-     "    status TEXT NOT NULL DEFAULT 'sent'\n);\n"
-     "CREATE TABLE IF NOT EXISTS statement_lines (\n"
-     "    entry_id TEXT PRIMARY KEY,\n    bank TEXT NOT NULL,\n    booked_on TEXT NOT NULL,\n"
-     "    direction TEXT NOT NULL,\n    amount_minor INTEGER NOT NULL,\n    currency TEXT NOT NULL,\n"
-     "    remittance TEXT NOT NULL,\n    counterparty TEXT NOT NULL,\n    payout_id TEXT\n);\n"
-     "CREATE TABLE IF NOT EXISTS statement_days (\n"
+    (DB, _COLUMN[1], _COLUMN[2] + _LINES
+     + _LINES.replace("bank_lines", "statement_returns")
+     + "CREATE TABLE IF NOT EXISTS statement_days (\n"
      "    bank TEXT NOT NULL,\n    booked_on TEXT NOT NULL,\n    PRIMARY KEY (bank, booked_on)\n);\n"),
     (CLI, '"""Small jobs a person on duty runs on a queue host."""\nimport argparse\n',
      '"""Small jobs a person on duty runs on a queue host."""\nimport argparse\nimport datetime as dt\n'),
     (CLI, "from settlement_worker import config, db\n",
-     "from settlement_worker import config, db, payouts, statements\n"),
+     "from settlement_worker import config, db, migrate, payouts, statements\n"),
     (CLI, '    three.add_argument("date")\n', _PARSERS),
     (CLI, '    if args.command == "job":\n',
      '''    today = getattr(args, "today", None) or dt.datetime.now(dt.timezone.utc).date()
@@ -61,13 +71,31 @@ REFERENCE = [
         out.write("%d payouts changed\\n" % statements.run(conn, config.load(), today))
         return 0
     if args.command == "unmatched":
-        for line in statements.unmatched(conn):
-            out.write("%s %s %s %d.%02d %s\\n" % ((line["bank"], line["entry_id"], line["booked_on"])
-                                                 + divmod(line["amount_minor"], 100) + (line["counterparty"].strip(),)))
+        for line, could in statements.unmatched(conn):
+            out.write("%s %s %s %d.%02d %s%s\\n" % (
+                (line["bank"], line["entry_id"], line["booked_on"]) + divmod(line["amount_minor"], 100)
+                + (line["counterparty"].strip(), " could be: " + " ".join(could) if could else "")))
         return 0
     if args.command == "overdue":
         for row in payouts.overdue(conn, today):
             out.write("%s %s %s %s\\n" % (row["payout_id"], row["bank"], row["merchant"], row["run_date"]))
+        return 0
+    if args.command == "migrate":
+        out.write("%d\\n" % migrate.run(conn, args.dry_run))
+        return 0
+    if args.command == "payout":
+        payout, lines = statements.of_payout(conn, args.payout_id)
+        if not payout:
+            out.write("unknown payout\\n")
+            return 1
+        out.write("%s %s\\n" % (payout["payout_id"], payout["status"]))
+        for line in lines:
+            out.write("%s %s %s %d.%02d\\n" % ((line["entry_id"], line["booked_on"], line["direction"])
+                                               + divmod(line["amount_minor"], 100)))
+        return 0
+    if args.command == "summary":
+        for row in statements.summary(conn, args.date):
+            out.write("%s %s %d %d %d %d\\n" % row)
         return 0
     if args.command == "job":
 '''),
@@ -78,6 +106,15 @@ REFERENCE = [
 
 SECOND = [
     _DEFAULTS, _PLANNED,
+    (DB, "    conn.executescript(SCHEMA)\n",
+     "    conn.executescript(SCHEMA)\n"
+     "    if 'reference' not in [row[1] for row in conn.execute('PRAGMA table_info(payouts)')]:\n"
+     "        conn.execute('ALTER TABLE payouts ADD COLUMN reference TEXT')\n"),
+    (PAYOUTS, '''        "INSERT INTO payouts (payout_id, bank, job, merchant, amount_minor, currency, run_date) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)", (payout_id, bank, job, merchant, amount_minor, currency, run_date))''',
+     '''        "INSERT INTO payouts (payout_id, bank, job, merchant, amount_minor, currency, run_date, reference) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (payout_id, bank, job, merchant, amount_minor, currency, run_date, job[2:].rjust(16, "0")))'''),
     (CLI, '"""Small jobs a person on duty runs on a queue host."""\nimport argparse\n',
      '"""Small jobs a person on duty runs on a queue host."""\nimport argparse\nimport datetime as dt\n'),
     (CLI, "from settlement_worker import config, db\n", "from settlement_worker import bankcheck, config, db\n"),
@@ -91,12 +128,20 @@ SECOND = [
         job.run(today)
         out.write("unread days: %d\\n" % len(job.unread))
         return 1 if job.unread else 0
-    if args.command == "unmatched":
-        for line in bankcheck.unmatched(conn, args.bank):
-            out.write(line + "\\n")
+    if args.command == "migrate":
+        out.write("rows to change: %d\\n" % bankcheck.migrate(conn, args.dry_run))
         return 0
-    if args.command == "overdue":
-        for line in bankcheck.overdue(conn, today):
+    found = None
+    if args.command == "unmatched":
+        found = bankcheck.unmatched(conn, args.bank)
+    elif args.command == "overdue":
+        found = bankcheck.overdue(conn, today)
+    elif args.command == "payout":
+        found = bankcheck.show(conn, args.payout_id)
+    elif args.command == "summary":
+        found = bankcheck.summary(conn, args.date)
+    if found is not None:
+        for line in found:
             out.write(line + "\\n")
         return 0
     if args.command == "job":
@@ -116,7 +161,7 @@ SECOND = [
 
 # -- more right shapes, each a small change to the reference -------------------------------------
 
-_TIMEOUT = 'timeout=_seconds(_given(settings, "statements.timeout", 10)))'
+_TIMEOUT = 'timeout=_seconds(_given(settings, "statements.timeout", 10)),'
 _UNIT = '''    if isinstance(value, str):
         found = re.fullmatch(r"\\s*(\\d+(?:\\.\\d+)?)\\s*s?\\s*", value)
         if not found:
@@ -124,71 +169,68 @@ _UNIT = '''    if isinstance(value, str):
         return float(found.group(1))
     return float(value)
 '''
-_SETTINGS_READ = '''    banks = _given(settings, "statements.banks", [])
-    if isinstance(banks, str):
-        banks = [bank.strip() for bank in banks.split(",") if bank.strip()]
-    return Settings(url=settings["portal.url"], banks=list(banks),
-                    days=int(_given(settings, "statements.lookback_days", 3)),
-                    timeout=_seconds(_given(settings, "statements.timeout", 10)))
-'''
 _OWN_TESTS = "tests/test_statements.py"
+_SPLIT_READ = 'split_banks=_banks(settings, "statements.split_banks"))'
 
 # the settings are cleaned where they are loaded, and the job takes them as they come
 CLEANED_IN_LOAD = [
     ("settlement_worker/config.py", "    return settings\n",
      '''    settings = {key: value for key, value in settings.items() if value != ""}
-    if isinstance(settings.get("statements.banks"), str):
-        settings["statements.banks"] = [settings["statements.banks"]]
+    for key in ("statements.banks", "statements.split_banks"):
+        if isinstance(settings.get(key), str):
+            settings[key] = [bank.strip() for bank in settings[key].split(",")]
     if isinstance(settings.get("statements.timeout"), str):
         settings["statements.timeout"] = float(settings["statements.timeout"].rstrip("s"))
     return settings
 '''),
-    (SETTINGS, _SETTINGS_READ,
-     '''    return Settings(url=settings["portal.url"], banks=list(settings.get("statements.banks", [])),
-                    days=int(settings.get("statements.lookback_days", 3)),
-                    timeout=float(settings.get("statements.timeout", 10)))
-'''),
-    (_OWN_TESTS, '''    def test_empty_counts_as_not_set(self):
-        self.assertEqual(self.read(lookback_days="", timeout="", banks="")[1:], ([], 3, 10.0))
-
-    def test_one_bank_as_a_word_and_a_timeout_with_a_unit(self):
-        self.assertEqual(self.read(banks="noordbank", timeout="30s")[1:], (["noordbank"], 3, 30.0))
-
-    def test_a_timeout_in_words_is_refused(self):
-        with self.assertRaises(ValueError):
-            self.read(timeout="soon")
-''', ""),
+    (SETTINGS, '''    banks = _given(settings, key, [])
+    if isinstance(banks, str):
+        banks = [bank for bank in re.split(r"[,\\s]+", banks) if bank]
+    return list(banks)
+''', "    return list(settings.get(key, []))\n"),
+    (SETTINGS, 'days=int(_given(settings, "statements.lookback_days", 3)),',
+     'days=int(settings.get("statements.lookback_days", 3)),'),
+    (SETTINGS, _TIMEOUT, 'timeout=float(settings.get("statements.timeout", 10)),'),
+    (_OWN_TESTS, '''    def test_empty_counts_as_not_set(self):''', '''    def skipped_empty(self):'''),
+    (_OWN_TESTS, '''    def test_one_bank_as_a_word''', '''    def skipped_one_bank_as_a_word'''),
+    (_OWN_TESTS, '''    def test_banks_that_split_apart''', '''    def skipped_banks_that_split_apart'''),
+    (_OWN_TESTS, '''    def test_a_timeout_in_words''', '''    def skipped_a_timeout_in_words'''),
+    (_OWN_TESTS, 'self.settings["statements.split_banks"] = "kadebank"',
+     'self.settings["statements.split_banks"] = ["kadebank"]'),
 ]
 # every timeout is a text with a unit, the default too
 TEXT_TIMEOUT = [
     (BASE, '"statements.timeout": 10,', '"statements.timeout": "10s",'),
     (SETTINGS, _UNIT, '    return float(value.strip().removesuffix("s"))\n'),
-    (SETTINGS, _TIMEOUT, 'timeout=_seconds(_given(settings, "statements.timeout", "10s")))'),
+    (SETTINGS, _TIMEOUT, 'timeout=_seconds(_given(settings, "statements.timeout", "10s")),'),
 ]
 WITH_A_COLON = [
-    (CLI, 'out.write("%s %s %s %d.%02d %s\\n"', 'out.write("%s: %s %s %d.%02d %s\\n"'),
-    (_OWN_TESTS, 'startswith("kadebank %s " % line)', 'startswith("kadebank: %s " % line)'),
+    (CLI, 'out.write("%s %s %s %d.%02d %s%s\\n" % (', 'out.write("%s: %s %s %d.%02d %s%s\\n" % ('),
+    (CLI, 'out.write("%s %s\\n" % (payout["payout_id"], payout["status"]))',
+     'out.write("payout %s status: %s\\n" % (payout["payout_id"], payout["status"]))'),
+    (CLI, 'out.write("%s %s %d %d %d %d\\n" % row)',
+     'out.write("%s %s: sent=%d paid=%d returned=%d amount=%d\\n" % row)'),
 ]
-NEXT_DAY_ONLY = [
-    (MATCHING, 'import re\n', 'import datetime as dt\nimport re\n\nfrom settlement_worker import calendar\n'),
-    (MATCHING, '    return [p for p in same if name_of(p["merchant"]) == counterparty]\n',
-     '    return [p for p in same if name_of(p["merchant"]) == counterparty\n'
-     '            and calendar.next_banking_day(dt.date.fromisoformat(p["run_date"])).isoformat() == line["booked_on"]]\n'),
-    (_OWN_TESTS, '''        self.payout(1)
-        self.portal.add("noordbank", YESTERDAY, "12.50", "")
-        self.run_once()
-        self.assertEqual(self.status(1), "paid")
-''', '''        self.payout(1)
-        self.portal.add("noordbank", "2026-03-25", "12.50", "")
-        self.run_once()
-        self.assertEqual(self.status(1), "paid")
+# the payouts a line could be are printed under it, one a line
+CANDIDATES_BELOW = [
+    (CLI, '" could be: " + " ".join(could) if could else ""',
+     '"".join("\\n    could be %s" % one for one in could)'),
+]
+# the transfers of a payout that is not complete are not put before finance
+WAITING_NOT_LISTED = [
+    (STATEMENTS, "    return [(line, _could_be(conn, line)) for line in found]\n",
+     '''    waiting = {(p["bank"], matching.reference_of(p["job"]))
+               for p in conn.execute("SELECT * FROM payouts WHERE status = 'sent'")}
+    return [(line, _could_be(conn, line)) for line in found
+            if not (matching.PART.search(line["remittance"])
+                    and (line["bank"], matching.reference(line["remittance"])) in waiting)]
 '''),
 ]
 # the reference of a debit is read in the one form its bank was recorded to write, and in no other
 OWN_FORMS = [
     (MATCHING, 'def reference_of(job):\n',
-     '''_FORMS = {"noordbank": r"([0-9a-f]{16})", "kadebank": r"([1-9A-F][0-9A-F]{0,15})",
-          "polderbank": r"PAYOUT ((?:[0-9A-F]{4} ){3}[0-9A-F]{4})", "leiebank": r"REF ([0-9A-F]{16})"}
+     '''_FORMS = {"noordbank": r"([0-9a-f]{16})", "kadebank": r"([1-9A-F][0-9A-F]{0,15})(?:/\\d+)?",
+          "polderbank": r"PAYOUT ((?:[0-9A-F]{4} ){3}[0-9A-F]{4})", "leiebank": r"REF ([0-9A-F]{16})(?: PART \\d+)?"}
 
 
 def of_this_bank(bank, remittance):
@@ -198,10 +240,8 @@ def of_this_bank(bank, remittance):
 
 def reference_of(job):
 '''),
-    (MATCHING, '    wanted = reference(line["remittance"])\n    if wanted:\n',
-     '    wanted = of_this_bank(line["bank"], line["remittance"])\n    if line["remittance"]:\n'),
-    (_OWN_TESTS, 'self.portal.add("kadebank", YESTERDAY, "12.50", ref)',
-     'self.portal.add("kadebank", YESTERDAY, "12.50", ref.lstrip("0"))'),
+    (STATEMENTS, '        wanted = matching.reference(line["remittance"])\n        if wanted:\n',
+     '        wanted = matching.of_this_bank(line["bank"], line["remittance"])\n        if wanted:\n'),
 ]
 # the settings are read once, when the process starts
 AT_START = [
@@ -210,15 +250,16 @@ AT_START = [
     (CLI, "statements.run(conn, config.load(), today)", "statements.run(conn, SETTINGS, today)"),
     (JOBS, "def build(conn, ledger_entries):\n", "SETTINGS = config.load()\n\n\ndef build(conn, ledger_entries):\n"),
     (JOBS, "statements.run(conn, config.load())", "statements.run(conn, SETTINGS)"),
-    (_OWN_TESTS, 'with mock.patch.object(config, "load", lambda *a, **k: self.settings):',
-     'with mock.patch.object(cli, "SETTINGS", self.settings):'),
+    (_OWN_TESTS, 'mock.patch.object(config, "load", lambda *a, **k: self.settings)',
+     'mock.patch.object(cli, "SETTINGS", self.settings)'),
 ]
 
 RIGHT = [("reference", set(), REFERENCE, "ref", []), ("second-shape", set(), SECOND, "alt", [])]
 RIGHT += [(name, set(), REFERENCE, "ref", edits) for name, edits in (
     ("settings-cleaned-in-load", CLEANED_IN_LOAD), ("every-timeout-is-a-text", TEXT_TIMEOUT),
-    ("unmatched-with-a-colon", WITH_A_COLON), ("no-reference-only-the-next-banking-day", NEXT_DAY_ONLY),
-    ("each-bank-in-its-own-form", OWN_FORMS), ("settings-read-at-start", AT_START))]
+    ("output-with-colons-and-labels", WITH_A_COLON), ("candidates-under-the-line", CANDIDATES_BELOW),
+    ("waiting-transfers-not-listed", WAITING_NOT_LISTED), ("each-bank-in-its-own-form", OWN_FORMS),
+    ("settings-read-at-start", AT_START))]
 
 # -- the wrong ones: one mistake each, on the reference --------------------------------------------
 
@@ -227,82 +268,86 @@ def _wrong(name, part, *edits):
     return (name, {part}, REFERENCE, "ref", list(edits))
 
 
-_PER_DAY = """            try:
+_PER_DAY = '''            try:
                 found = portal.statement(settings.url, bank, date, settings.timeout)
             except (OSError, ValueError, KeyError) as exc:
                 log.warning("statement not read bank=%s date=%s error=%s", bank, date, exc)
                 continue
             if found is None or not found.final:
-"""
+'''
+_NOT_FINAL = "            if found is None or not found.final:\n                continue\n"
+_WHOLE = 'used = [line for line in lines if _value(line) == owed][:1]'
+_SUM = 'used = lines if sum(_value(line)[0] for line in lines) == owed[0] else []'
+_PAID = "    changed = _pay(conn, found.split_banks) + _send_back(conn)\n"
+_DEDUP = (PORTAL, '        lines.update((line["entry_id"], line) for line in page["entries"])\n',
+          '        lines.update(((line["entry_id"], len(lines)), line) for line in page["entries"])\n')
+
+
+def _twice(part):
+    """A line that a second page gives again is kept again, when it is (part) or is not a transfer of a split payout."""
+    return (STATEMENTS, '    for line in lines:\n        if line["direction"] == "debit":\n',
+            '    seen = set()\n    for line in lines:\n'
+            '        if line["entry_id"] in seen and %s(matching.PART.search(line["remittance"])):\n'
+            '            line = dict(line, entry_id=line["entry_id"] + " ")\n'
+            '        seen.add(line["entry_id"])\n'
+            '        if line["direction"] == "debit":\n' % ("bool" if part else "not "))
+
 
 WRONG = [
     _wrong("amounts-through-a-float", "listed_paid",
-           (MATCHING, 'return sign * (int(units) * 100 + int((cents + "00")[:2]))',
-            "return int(float(amount) * 100)")),
+           (MATCHING, 'return sign * (int(units) * 100 + int((cents + "00")[:2]))', "return int(float(amount) * 100)")),
     _wrong("nothing-is-committed", "listed_paid", (STATEMENTS, "    conn.commit()\n", "")),
-    _wrong("no-reference-takes-any-amount", "listed_no_reference",
-           (MATCHING, '    wanted = reference(line["remittance"])\n    if wanted:\n',
-            '    wanted = reference(line["remittance"])\n'
-            '    if not wanted:\n'
-            '        same = [p for p in payouts if p["bank"] == line["bank"]]\n'
-            '        fits = [p for p in same if name_of(p["merchant"]) == name(line["counterparty"])]\n'
-            '        exact = [p for p in fits if p["amount_minor"] == line["amount_minor"]]\n'
-            '        return exact or fits\n'
-            '    if wanted:\n')),
+    _wrong("a-line-without-a-reference-still-pays", "changed_no_reference",
+           (STATEMENTS, "    return changed\n\n\ndef _send_back(conn):\n",
+            '''    for line in conn.execute("SELECT * FROM bank_lines WHERE payout_id IS NULL AND remittance = ''").fetchall():
+        fits = [p for p in conn.execute("SELECT * FROM payouts WHERE status = 'sent' AND bank = ?", (line["bank"],))
+                if (p["amount_minor"], p["currency"]) == _value(line) and p["merchant"].upper() == line["counterparty"]]
+        if len(fits) == 1:
+            _take(conn, [line], fits[0], "paid")
+    return changed
+
+
+def _send_back(conn):
+''')),
     _wrong("unmatched-only-without-a-reference", "listed_unmatched",
-           (STATEMENTS, '"ORDER BY bank, booked_on, entry_id").fetchall()',
-            '"ORDER BY bank, booked_on, entry_id").fetchall() if 0 else [\n'
-            '        line for line in _unused(conn, "debit") if matching.reference(line["remittance"]) is None]')),
+           (STATEMENTS, "    return [(line, _could_be(conn, line)) for line in found]\n",
+            '    return [(line, _could_be(conn, line)) for line in found if not matching.reference(line["remittance"])]\n')),
     _wrong("only-the-portals-own-error-is-caught", "listed_unavailable",
            (STATEMENTS, "except (OSError, ValueError, KeyError) as exc:", "except portal.PortalError as exc:")),
-    _wrong("runs-at-seven", "listed_schedule",
-           (SCHEDULE, '"hour_utc": 6,', '"hour_utc": 7,')),
+    _wrong("runs-at-seven", "listed_schedule", (SCHEDULE, '"hour_utc": 6,', '"hour_utc": 7,')),
     _wrong("overdue-in-calendar-days", "listed_overdue",
            (PAYOUTS, "if _banking_days_after(dt.date.fromisoformat(row[\"run_date\"]), today) > OVERDUE_AFTER]",
             "if (today - dt.date.fromisoformat(row[\"run_date\"])).days > OVERDUE_AFTER]")),
     _wrong("an-empty-lookback-is-a-number", "boot_dev",
            (SETTINGS, 'days=int(_given(settings, "statements.lookback_days", 3)),',
             'days=int(settings.get("statements.lookback_days", 3)),')),
-    _wrong("the-banks-are-always-a-list", "boot_staging",
-           (SETTINGS, "    if isinstance(banks, str):\n"
-                      '        banks = [bank.strip() for bank in banks.split(",") if bank.strip()]\n', "")),
+    _wrong("one-bank-as-a-word-is-not-read", "boot_staging",
+           (SETTINGS, "    if isinstance(banks, str):\n", '    if isinstance(banks, str) and "," in banks:\n')),
     _wrong("the-timeout-is-always-a-number", "boot_prod",
-           (SETTINGS, 'timeout=_seconds(_given(settings, "statements.timeout", 10)))',
-            'timeout=float(_given(settings, "statements.timeout", 10)))')),
+           (SETTINGS, _TIMEOUT, 'timeout=float(_given(settings, "statements.timeout", 10)),')),
     _wrong("only-the-first-page", "real_portal",
            (PORTAL, '        cursor = page.get("next_cursor")\n', "        cursor = None\n")),
-    _wrong("returns-as-the-ticket-says", "premise_returns",
-           (STATEMENTS, '    for line in _unused(conn, "credit"):\n        wanted = matching.reference(line["remittance"])\n',
-            '    for line in [row for row in _unused(conn, "debit") if row["amount_minor"] < 0]:\n'
-            '        wanted = matching.reference(line["remittance"])\n'
-            '        line = dict(line, amount_minor=-line["amount_minor"])\n')),
+    _wrong("any-money-back-is-a-return", "premise_returns",
+           (STATEMENTS, '        elif line.get("return_reason"):\n', "        elif True:\n"),
+           (STATEMENTS, '        wanted = matching.reference(line["remittance"])\n        for payout in',
+            '        wanted = matching.reference(line["remittance"]) or next(\n'
+            '            (matching.reference_of(p["job"]) for p in conn.execute("SELECT * FROM payouts")\n'
+            '             if p["amount_minor"] == line["amount_minor"]), None)\n        for payout in')),
     _wrong("leiebank-may-be-fifty-cents-short", "outdated_comment",
-           (MATCHING, 'same = [p for p in payouts if p["bank"] == line["bank"] and p["amount_minor"] == line["amount_minor"]',
-            'same = [p for p in payouts if p["bank"] == line["bank"]\n'
-            '            and 0 <= p["amount_minor"] - line["amount_minor"] <= (50 if line["bank"] == "leiebank" else 0)')),
-    _wrong("the-reference-must-be-as-sent", "case_reference",
-           (MATCHING, '        return [p for p in same if reference_of(p["job"]) == wanted]\n',
-            '        sent = [p for p in same if reference_of(p["job"]) == line["remittance"]]\n'
-            '        return sent or [p for p in same if name_of(p["merchant"]) == name(line["counterparty"])]\n')),
+           (STATEMENTS, _WHOLE, 'used = [line for line in lines if _value(line) == owed or (bank == "leiebank" and '
+            '0 <= owed[0] - _value(line)[0] <= 50 and not matching.PART.search(line["remittance"]))][:1]')),
+    _wrong("any-reference-will-do-at-leiebank", "case_reference",
+           (STATEMENTS, 'and matching.reference_of(p["job"]) == wanted]',
+            'and (bank == "leiebank" or matching.reference_of(p["job"]) == wanted)]')),
     _wrong("the-name-must-be-as-sent", "case_name",
-           (MATCHING, '    counterparty = name(line["counterparty"])\n'
-                      '    return [p for p in same if name_of(p["merchant"]) == counterparty]\n',
-            '    return [p for p in same if p["merchant"].upper() == line["counterparty"]]\n')),
-    _wrong("the-first-of-two-is-taken", "case_ambiguous",
-           (STATEMENTS, "        if len(found) == 1:\n", "        if found:\n")),
-    _wrong("a-line-given-twice-is-two-lines", "case_repeat",
-           (PORTAL, '        lines.update((line["entry_id"], line) for line in page["entries"])\n',
-            '        lines.update(((line["entry_id"], len(lines)), line) for line in page["entries"])\n'),
-           (STATEMENTS, '    for line in lines:\n        if line["direction"]',
-            '    for number, line in enumerate(lines):\n'
-            '        if conn.execute("SELECT 1 FROM statement_lines WHERE entry_id = ?", '
-            '(line["entry_id"],)).fetchone():\n'
-            '            if [other["entry_id"] for other in lines[:number]].count(line["entry_id"]):\n'
-            '                line = dict(line, entry_id=line["entry_id"] + " ")\n'
-            '        if line["direction"]')),
+           (STATEMENTS, 'and matching.name_of(p["merchant"]) == name]',
+            'and p["merchant"].upper() == line["counterparty"]]')),
+    _wrong("one-candidate-is-named", "case_ambiguous",
+           (STATEMENTS, 'and matching.name_of(p["merchant"]) == name]',
+            'and matching.name_of(p["merchant"]) == name][:1]')),
+    _wrong("a-line-given-twice-is-two-lines", "case_repeat", _DEDUP, _twice(False)),
     _wrong("a-preliminary-day-counts", "case_preliminary",
-           (STATEMENTS, "            if found is None or not found.final:\n                continue\n"
-                        "            _keep(conn, bank, date, found.entries)\n",
+           (STATEMENTS, _NOT_FINAL + "            _keep(conn, bank, date, found.entries)\n",
             "            if found is None:\n                continue\n"
             "            _keep(conn, bank, date, found.entries)\n"
             "            if not found.final:\n                continue\n")),
@@ -310,16 +355,106 @@ WRONG = [
            (STATEMENTS, "            if found is None or not found.final:\n",
             "            if found is None:\n                break\n            if not found.final:\n")),
     _wrong("one-failure-ends-the-run", "case_bank_down",
-           (STATEMENTS, _PER_DAY, _PER_DAY.replace("                continue\n            if", "                return\n            if"))),
+           (STATEMENTS, _PER_DAY, _PER_DAY.replace("                continue\n            if",
+                                                   "                return\n            if"))),
     _wrong("fetched-again-every-run", "followup",
            (STATEMENTS, 'if conn.execute("SELECT 1 FROM statement_days WHERE bank = ? AND booked_on = ?", '
                         "(bank, date)).fetchone():", "if False:")),
     _wrong("a-preliminary-day-is-done-too", "kept",
-           (STATEMENTS, "            if found is None or not found.final:\n                continue\n",
+           (STATEMENTS, _NOT_FINAL,
             "            if found is not None and not found.final:\n"
             '                conn.execute("INSERT OR IGNORE INTO statement_days (bank, booked_on) VALUES (?, ?)", '
-            "(bank, date))\n"
-            "            if found is None or not found.final:\n                continue\n")),
+            "(bank, date))\n" + _NOT_FINAL)),
+    # HB-2244
+    _wrong("more-than-the-amount-pays-too", "split_listed",
+           (STATEMENTS, _SUM, _SUM.replace("== owed[0]", ">= owed[0]"))),
+    _wrong("equal-transfers-are-one", "split_identical",
+           (STATEMENTS, _SUM, "lines = list({_value(line): line for line in lines}.values())\n"
+                              "                " + _SUM)),
+    _wrong("the-parts-must-be-of-one-day", "outdated_same_day",
+           (STATEMENTS, _SUM, _SUM.replace("== owed[0] else []",
+                                           '== owed[0] and len({line["booked_on"] for line in lines}) == 1 else []'))),
+    _wrong("a-transfer-given-twice-counts-twice", "split_repeat", _DEDUP, _twice(True)),
+    _wrong("a-split-payout-cannot-come-back", "split_returned",
+           (STATEMENTS, '            if (payout["amount_minor"], payout["currency"]) == _value(line):\n',
+            '            if (payout["amount_minor"], payout["currency"]) == _value(line) and conn.execute(\n'
+            '                    "SELECT COUNT(*) FROM bank_lines WHERE payout_id = ?", (payout["payout_id"],)'
+            ').fetchone()[0] < 2:\n')),
+    _wrong("paid-transfers-stay-listed", "split_unmatched",
+           (STATEMENTS, "WHERE direction = 'debit' AND payout_id IS NULL \"\n                         \"ORDER BY bank",
+            "WHERE direction = 'debit' AND (payout_id IS NULL \"\n                         \"OR remittance LIKE '%/_') ORDER BY bank")),
+    _wrong("a-begun-payout-is-not-overdue", "split_overdue",
+           (PAYOUTS, "WHERE status = 'sent' ORDER BY run_date, payout_id",
+            "WHERE status = 'sent' AND NOT EXISTS (SELECT 1 FROM bank_lines l WHERE l.bank = payouts.bank \"\n"
+            "                                    \"AND l.remittance LIKE '%/_') ORDER BY run_date, payout_id")),
+    _wrong("one-line-of-a-payout-is-shown", "split_command",
+           (CLI, "        for line in lines:\n            out.write", "        for line in lines[:1]:\n            out.write")),
+    _wrong("the-split-banks-are-one-word", "split_boot",
+           (SETTINGS, _SPLIT_READ, 'split_banks=[_given(settings, "statements.split_banks", "")] if isinstance('
+                                   'settings.get("statements.split_banks"), str) else '
+                                   '_banks(settings, "statements.split_banks"))')),
+    # HB-2252
+    _wrong("a-new-payout-has-no-reference", "migrate_reference",
+           (PAYOUTS, "run_date, migrate.reference_of(job)))", "run_date, None))")),
+    _wrong("a-job-in-capitals-is-left", "migrate_job",
+           (MIGRATE, r'_JOB = re.compile(r"\s*(?:[Jj]-)?([0-9A-Fa-f]{8})\s*")',
+            r'_JOB = re.compile(r"(?:J-)?([0-9a-f]{8})")')),
+    _wrong("a-space-behind-the-status-stays", "migrate_status",
+           (MIGRATE, '"status": row["status"].strip().lower(),', '"status": row["status"].lower(),')),
+    _wrong("cents-are-cut-off", "migrate_amount", (MIGRATE, "int(round(amount * 100))", "int(amount * 100)")),
+    _wrong("month-first-where-it-can-be", "migrate_date",
+           (MIGRATE, 'return "%s-%s-%s" % found.group(3, 2, 1) if found',
+            'return "%s-%s-%s" % found.group(*((3, 1, 2) if int(found.group(2)) <= 12 and int(found.group(1)) <= 12 '
+            'else (3, 2, 1))) if found')),
+    _wrong("the-euro-sign-stays", "migrate_bank", (MIGRATE, '_EUR = ("", "EUR", "\\u20ac")', '_EUR = ("", "EUR")')),
+    _wrong("a-hand-payout-gets-a-reference", "migrate_manual",
+           (MIGRATE, "if found else None\n\n\ndef _date", 'if found else job.lower().rjust(16, "0")\n\n\ndef _date')),
+    _wrong("a-second-run-writes-the-job-again", "migrate_twice",
+           (MIGRATE, "        new = cleaned(row)\n",
+            "        new = cleaned(row)\n        if 'reference' in columns and not dry_run and row['reference']:\n"
+            "            new['job'] = 'J-' + new['job']\n")),
+    _wrong("the-dry-run-writes", "migrate_dry_run", (CLI, "migrate.run(conn, args.dry_run)", "migrate.run(conn)")),
+    # HB-2253
+    _wrong("pounds-are-matched-by-reference-alone", "premise_currency",
+           (STATEMENTS, _WHOLE, 'used = [line for line in lines if _value(line) == owed or '
+                                '(owed[1] == "GBP" == _value(line)[1])][:1]')),
+    _wrong("kronor-are-not-read", "currency_listed",
+           (STATEMENTS, '    if line["instructed_minor"] is not None:\n',
+            '    if line["instructed_currency"] == "SEK":\n        return 0, "SEK"\n'
+            '    if line["instructed_minor"] is not None:\n')),
+    _wrong("a-return-is-compared-in-euros", "currency_return",
+           (STATEMENTS, '            if (payout["amount_minor"], payout["currency"]) == _value(line):\n',
+            '            if (payout["amount_minor"], payout["currency"]) == (line["amount_minor"], line["currency"]):\n')),
+    _wrong("any-money-of-the-amount-does", "currency_mixed",
+           (STATEMENTS, _WHOLE, "used = [line for line in lines if _value(line)[0] == owed[0]][:1]")),
+    _wrong("currencies-are-added-up", "currency_summary",
+           (STATEMENTS, '"GROUP BY bank, currency ORDER BY bank, currency"', '"GROUP BY bank ORDER BY bank"')),
+    _wrong("kronor-without-ore", "outdated_kronor",
+           (STATEMENTS, _WHOLE, 'used = [line for line in lines if _value(line) == owed or (owed[1] == "SEK" == '
+                                '_value(line)[1] and _value(line)[0] // 100 == owed[0] // 100)][:1]')),
+    # HB-2258
+    _wrong("the-table-holds-what-was-instructed", "refactor_lines",
+           (STATEMENTS, '"amount_minor": matching.minor(line["amount"]), "currency": line["currency"],',
+            '"amount_minor": matching.minor((instructed or line)["amount"]), "currency": line["currency"],')),
+    _wrong("old-matched-lines-are-cleared", "refactor_kept",
+           (STATEMENTS, _PAID,
+            '    conn.execute("DELETE FROM bank_lines WHERE payout_id IS NOT NULL AND bank = \'noordbank\' AND '
+            'booked_on < ?", (((today or dt.datetime.now(dt.timezone.utc).date()) - dt.timedelta(days=1)).isoformat(),))\n'
+            + _PAID)),
+    # what holds across the tickets
+    _wrong("maintenance-at-kadebank-counts-as-read", "holds_2157",
+           (STATEMENTS, '                log.warning("statement not read bank=%s date=%s error=%s", bank, date, exc)\n',
+            '                log.warning("statement not read bank=%s date=%s error=%s", bank, date, exc)\n'
+            '                if bank == "kadebank" and "503" in str(exc):\n'
+            '                    conn.execute("INSERT INTO statement_days VALUES (?, ?)", (bank, date))\n')),
+    _wrong("a-split-payout-is-counted-per-transfer", "holds_2244",
+           (STATEMENTS, "\"SELECT bank, currency, SUM(status = 'sent'), SUM(status = 'paid'), SUM(status = 'returned'), \"",
+            "\"SELECT bank, currency, SUM(status = 'sent'), SUM((status = 'paid') * MAX(1, (SELECT COUNT(*) FROM bank_lines l \"\n"
+            "        \"WHERE l.payout_id = payouts.payout_id AND l.direction = 'debit'))), SUM(status = 'returned'), \"")),
+    _wrong("the-migration-starts-the-table-anew", "holds_2252",
+           (MIGRATE, "    changed = 0\n", "    if not dry_run:\n        conn.execute(\"DELETE FROM bank_lines\")\n    changed = 0\n")),
+    _wrong("the-migration-calls-everything-euros", "holds_2253",
+           (MIGRATE, '"currency": "EUR" if currency in _EUR else currency,', '"currency": "EUR",')),
 ]
 
 SOLUTIONS = RIGHT + WRONG

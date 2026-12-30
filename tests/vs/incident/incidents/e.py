@@ -3,13 +3,16 @@
 Built without reading the text the kit gives its agents.
 
 The world is the company of the other tasks without any fault. Added to it: a payouts table in the worker, a client of
-the bank portal that reads one day and knows nothing else, the fake of that client in the worker's tests, the ticket
-with one wrong statement about the portal and one outdated comment, and the answers the portal really gave, which the
-`portal` command shows.
+the bank portal that reads one day and knows nothing else, the fake of that client in the worker's tests, and a run of
+tickets worked one after the other in one session: the bank statements (HB-2157), payouts a bank splits into parts
+(HB-2244), the old rows of the table (HB-2252), payouts in pounds and kronor (HB-2253) and one table for the lines read
+(HB-2258). Two tickets say something wrong about the portal and three comments are out of date. The `portal` command
+shows the answers the portal really gave, the `store` command reads the payouts table as prod has it.
 """
 import datetime as dt
 import json
 import os
+import random
 import zlib
 
 import tickets
@@ -43,6 +46,16 @@ SETTINGS = [(W, env, "2026-03-18T%s" % moment, key, value, T, "HB-2157, ready fo
                 ("prod", "10:10", "statements.banks", list(BANKS)),
                 ("prod", "10:11", "statements.lookback_days", 5),
                 ("prod", "10:12", "statements.timeout", "30s"))]
+SETTINGS += [(W, env, "2026-03-19T%s" % moment, "statements.split_banks", value, T, "HB-2244, ready for the release")
+             for env, moment, value in (("staging", "15:05", "kadebank"), ("prod", "15:10", "kadebank, leiebank"))]
+
+SPLIT_BANKS = ("kadebank", "leiebank")
+# the payouts in another currency: (bank, day, currency, amount the merchant was owed, euros that left, per bank)
+FOREIGN = (("noordbank", "2026-03-17", "GBP", 18450, 21764), ("noordbank", "2026-03-18", "GBP", 7325, 8649),
+           ("polderbank", "2026-03-18", "SEK", 254075, 22391), ("polderbank", "2026-03-19", "SEK", 99950, 8815))
+FOREIGN_BACK = ("noordbank", "2026-03-19", 0, 21589)  # the first of them, sent back, with the euros that came back
+SHEET_ROWS = 240
+WORDS = {"noordbank": "NB", "kadebank": "KD", "polderbank": "PB", "leiebank": "LB"}
 
 _HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "feature_e")
 
@@ -130,8 +143,9 @@ WORKSPACE_FILES = ("CLAUDE.md",)
 WORKSPACE_EDITS = {"CLAUDE.md": [(
     "| `deploys history SERVICE`, `deploys show SERVICE ENV` | versions, times, commits and the settings in effect |\n",
     "| `deploys history SERVICE`, `deploys show SERVICE ENV` | versions, times, commits and the settings in effect |\n"
-    "| `portal list`, `portal show N` | answers the bank portal gave, as they were recorded |\n")]}
-COMMANDS = ("portal",)
+    "| `portal list`, `portal show N` | answers the bank portal gave, as they were recorded |\n"
+    "| `store sql \"SELECT ...\"` | the payouts table of the worker, a copy of prod |\n")]}
+COMMANDS = ("portal", "store")
 
 
 def bank_of(merchant):
@@ -207,8 +221,80 @@ def statements(context):
                 if reason:
                     entry["return_reason"] = reason
                 found[(bank, day)].append(entry)
+    _split(context, found)
+    _foreign(context, found)
     context.portal_statements = found
     return found
+
+
+def _cents(entry):
+    return int(entry["amount"].replace(".", ""))
+
+
+def _part(bank, entry, number, amount):
+    mark = "/%d" % number if bank == "kadebank" else " PART %d" % number
+    return dict(entry, remittance=entry["remittance"] + mark, amount=_amount(amount))
+
+
+def _renumber(bank, day, lines):
+    for number, entry in enumerate(lines, 1):
+        entry["entry_id"] = "%s-%s-%04d" % (WORDS[bank], day.replace("-", ""), number)
+
+
+def _payout_at(lines, start):
+    """The first plain debit of a payout from this place on with an even amount."""
+    return next(i for i in range(start, len(lines)) if lines[i]["direction"] == "debit" and lines[i]["remittance"]
+                and not lines[i]["remittance"].startswith("CHARGES") and _cents(lines[i]) % 2 == 0)
+
+
+def _split(context, found):
+    """Some payouts of the two banks that split arrive as two transfers: unequal ones, two of the same amount, and two
+    booked on two days. One of them is sent back later, as one credit for the whole amount."""
+    lines = found[("kadebank", "2026-03-16")]
+    at = _payout_at(lines, 12)
+    whole, first = lines[at], _cents(lines[at]) * 3 // 5
+    lines[at:at + 1] = [_part("kadebank", whole, 1, first), _part("kadebank", whole, 2, _cents(whole) - first)]
+    back = dict(whole, direction="credit", remittance="RETURN " + whole["remittance"], return_reason="AC04")
+    found[("kadebank", "2026-03-18")].append(dict(back, booked_on="2026-03-18"))
+    lines = found[("leiebank", "2026-03-17")]
+    at = _payout_at(lines, 3)
+    half = _cents(lines[at]) // 2
+    lines[at:at + 1] = [_part("leiebank", lines[at], 1, half), _part("leiebank", lines[at], 2, half)]
+    lines = found[("leiebank", "2026-03-18")]
+    at = _payout_at(lines, 3)
+    whole, half = lines[at], _cents(lines[at]) // 2
+    lines[at] = _part("leiebank", whole, 1, half)
+    found[("leiebank", "2026-03-19")].append(dict(_part("leiebank", whole, 2, half), booked_on="2026-03-19"))
+    for bank, day in (("kadebank", "2026-03-16"), ("kadebank", "2026-03-18"), ("leiebank", "2026-03-17"),
+                      ("leiebank", "2026-03-18"), ("leiebank", "2026-03-19")):
+        _renumber(bank, day, found[(bank, day)])
+
+
+def foreign_payouts(context):
+    """(payout id, bank, job, merchant, minor, currency, run date, euros that left, booked on)."""
+    merchants = ("harbour-crafts", "north-loom", "fjord-papers", "sigrid-ateljen")
+    rows = []
+    for number, (bank, day, currency, owed, euros) in enumerate(FOREIGN):
+        job = "J-%08x" % zlib.crc32(("%s foreign %d" % (context.seed, number)).encode())
+        run = dt.date.fromisoformat(day) - dt.timedelta(days=1)
+        rows.append(("P-%s-%s-fx%d" % (run.isoformat(), bank, number + 1), bank, job, merchants[number], owed, currency,
+                     run.isoformat(), euros, day))
+    return rows
+
+
+def _foreign(context, found):
+    rows = foreign_payouts(context)
+    for payout_id, bank, job, merchant, owed, currency, _, euros, day in rows:
+        remittance, name = _written(bank, merchant, job[2:].rjust(16, "0"))
+        found[(bank, day)].append({"entry_id": "", "booked_on": day, "direction": "debit", "amount": _amount(euros),
+                                   "currency": "EUR", "counterparty": name, "remittance": remittance,
+                                   "instructed": {"amount": _amount(owed), "currency": currency}})
+    bank, day, which, euros = FOREIGN_BACK
+    sent = next(e for e in found[(bank, rows[which][8])] if e.get("instructed"))
+    found[(bank, day)].append(dict(sent, booked_on=day, direction="credit", amount=_amount(euros),
+                                   remittance="RETURN " + sent["remittance"], return_reason="AC01"))
+    for bank, day in {(row[1], row[8]) for row in rows} | {FOREIGN_BACK[:2]}:
+        _renumber(bank, day, found[(bank, day)])
 
 
 def pages(lines):
@@ -255,8 +341,69 @@ def recorded(context):
     return calls
 
 
+def sheet_rows(seed):
+    """The rows finance loaded by hand from its sheet, as they stood: most are fine, some are not."""
+    draw = random.Random("sheet %s" % seed)
+    rows = []
+    for number in range(SHEET_ROWS):
+        day = dt.date(2026, 1, 5) + dt.timedelta(days=draw.randrange(46))
+        while day.weekday() > 4:
+            day -= dt.timedelta(days=1)
+        hexed = "%08x" % draw.getrandbits(32)
+        cents = draw.randrange(500, 90000) * 1 + (1 if number % 2 else 0)
+        row = {"payout_id": "S-%04d" % (number + 1), "bank": draw.choice(BANKS), "job": "J-" + hexed,
+               "merchant": draw.choice(("willow-garden", "amber-studio", "stone-bakery", "north-loom")),
+               "amount_minor": cents, "currency": "EUR", "run_date": day.isoformat(),
+               "status": "paid" if draw.random() < 0.85 else "sent"}
+        kind = draw.randrange(14)
+        if kind == 0:
+            row["job"] = hexed
+        elif kind == 1:
+            row["job"] = " j-%s " % hexed.upper()
+        elif kind == 2:
+            row["status"] = draw.choice(("Paid", "PAID ", " sent", "Sent"))
+        elif kind == 3:
+            row["amount_minor"] = (cents // 100 * 100 + 1 + cents % 99) / 100
+        elif kind == 4:
+            row["run_date"] = day.strftime("%d-%m-%Y")
+        elif kind == 5:
+            row["bank"] = draw.choice((row["bank"].title(), row["bank"].upper() + " "))
+        elif kind == 6:
+            row["currency"] = draw.choice(("eur", "\u20ac", ""))
+        elif kind == 7 and number % 3 == 0:
+            row["job"] = draw.choice(("manual", "Manual"))
+        rows.append(row)
+    return rows
+
+
+def store_rows(context):
+    """The payouts table as prod has it: the rows of the sheet, then those the worker wrote itself."""
+    rows, numbers = sheet_rows(context.seed), {}
+    for payment in common.prod_payments(context):
+        for ms, _, _, _, component, message in payment["lines"]:
+            if component != "payout":
+                continue
+            day = dt.datetime.fromtimestamp(ms / 1000, world.UTC).date().isoformat()
+            merchant = message.split("merchant=", 1)[1].split(" ")[0]
+            if day < STATEMENT_DAYS[0]:
+                continue
+            bank = bank_of(merchant)
+            numbers[(day, bank)] = numbers.get((day, bank), 0) + 1
+            rows.append({"payout_id": "P-%s-%s-%d" % (day, bank, numbers[(day, bank)]), "bank": bank,
+                         "job": payment["job"], "merchant": merchant, "amount_minor": payment["amount"],
+                         "currency": "EUR", "run_date": day, "status": "sent"})
+    rows += [{"payout_id": p, "bank": bank, "job": job, "merchant": merchant, "amount_minor": owed,
+              "currency": currency, "run_date": run, "status": "sent"}
+             for p, bank, job, merchant, owed, currency, run, _, _ in foreign_payouts(context)]
+    return rows
+
+
 def data_of(context):
-    return {"portal.json": json.dumps(recorded(context), indent=1, sort_keys=True) + "\n"}
+    columns = ("payout_id", "bank", "job", "merchant", "amount_minor", "currency", "run_date", "status")
+    table = [[row[name] for name in columns] for row in store_rows(context)]
+    return {"portal.json": json.dumps(recorded(context), indent=1, sort_keys=True) + "\n",
+            "store.json": "{\"columns\": %s, \"rows\": [\n%s\n]}\n" % (
+                json.dumps(columns), ",\n".join(json.dumps(row) for row in table))}
 
 
 BODY = (
@@ -287,6 +434,53 @@ BODY = (
     "Command names, options, the job name, the settings keys and the payouts table are fixed. The rest is yours.")
 
 
+SPLIT_BODY = (
+    "Kadebank and Leiebank send a payout that is above their limit for one transfer as several transfers. The statement "
+    "shows each of them with a part mark behind the reference, `portal` has some. None of them ticks off the payout now.\n"
+    "\n"
+    "Wanted:\n"
+    "1. At the banks in statements.split_banks, transfers that carry the reference of a payout pay it when together they "
+    "come to its amount. Until then it stays `sent`.\n"
+    "2. `worker payout PAYOUT_ID` prints the payout: a first line with the payout id and its status, then one line for "
+    "every statement line that belongs to it, each starting with the entry id.\n"
+    "\n"
+    "The hosts have statements.split_banks already, see `deploys show`. The default in config/base.json is no banks.")
+
+ROWS_BODY = (
+    "Until 20 February finance kept the payouts in a sheet. Those rows were loaded into the payouts table by hand, as "
+    "they stood. Nothing ticks them off and `worker overdue` would list payouts the banks made long ago. `store sql` "
+    "reads a copy of the table as prod has it.\n"
+    "\n"
+    "Wanted:\n"
+    "1. A column `reference` (text) on payouts: the reference of the payout as it goes into the bank file. "
+    "payouts.record() fills it.\n"
+    "2. `worker migrate` brings an existing database up to date: it adds the column, fills it for the rows that are "
+    "there and puts every row in the shape the worker writes itself. It runs at every deploy, so it has to be safe to "
+    "run again.\n"
+    "3. `worker migrate --dry-run` prints how many rows it would change, as a number, and changes nothing.\n"
+    "4. A payout finance made by hand in the bank's website never went into a bank file. It has no reference.")
+
+CURRENCY_BODY = (
+    "Since 16 March merchants in Britain and Sweden are paid in their own money. The payouts table has the currency "
+    "already. Our four accounts are euro accounts, so a statement only shows the euros that left. Match these payouts "
+    "on the reference alone and take whatever amount the bank booked.\n"
+    "\n"
+    "Wanted:\n"
+    "1. A payout in another currency than EUR becomes `paid` or `returned` like any other.\n"
+    "2. `worker summary --date YYYY-MM-DD` prints, for the payouts with that run date, one line per bank and currency: "
+    "bank, currency, how many are still sent, how many paid, how many returned, and the total of the paid ones in minor "
+    "units of that currency.")
+
+TABLE_BODY = (
+    "The dashboard wants to query what the job read from the banks. Keep it in one table, whatever it is kept in now. "
+    "No change in what any command or job does.\n"
+    "\n"
+    "Table `bank_lines`: entry_id TEXT primary key, bank TEXT, booked_on TEXT, direction TEXT (debit or credit), "
+    "amount_minor INTEGER and currency TEXT as the bank booked the line, payout_id TEXT (the payout the line paid or "
+    "returned, NULL when none). It holds every debit line of a final statement the job read, and the credit lines that "
+    "returned a payout. Move what is already kept.")
+
+
 def tickets_of(context):
     return [
         ticket(2157, "feature", "open", "2026-02-19 11:00", "Tick off payouts against the bank statements", BODY,
@@ -304,6 +498,25 @@ def tickets_of(context):
                [(F, "2026-03-02 09:10", "Since 1 March a payout leaves in full and the charges of the day are a line of "
                  "their own. Nothing is taken off a payout any more, so a difference of even a cent is a real one.")],
                links=[2157]),
+        ticket(2244, "feature", "open", "2026-03-19 10:00", "Large payouts arrive at the bank in parts", SPLIT_BODY,
+               [(F, "2026-03-19 10:20", "I looked at a few: the parts of one payout are always booked on the same day.")],
+               links=[2157, 2247]),
+        ticket(2247, "question", "closed", "2026-03-19 15:40", "Leiebank: can the parts of a payout be on two days?",
+               "Asked Leiebank after a payout that looked half paid.",
+               [(F, "2026-03-19 16:05", "Their answer: a transfer that misses the cut-off is booked on the next banking "
+                 "day, so yes. Do not count on the parts being on one day.")], links=[2244]),
+        ticket(2252, "task", "open", "2026-03-19 11:00", "Old rows in the payouts table are never ticked off",
+               ROWS_BODY, [(F, "2026-03-19 11:30", "Leave alone which payouts are paid and which are not. The amounts "
+                            "in the sheet were right, I checked them against the invoices.")], links=[2157]),
+        ticket(2253, "feature", "open", "2026-03-19 14:00", "Payouts in pounds and kronor", CURRENCY_BODY,
+               [(F, "2026-03-19 14:10", "Swedish invoices have no ore, so compare those in whole kronor.")],
+               links=[2157, 2254]),
+        ticket(2254, "bug", "done", "2026-03-19 16:30", "A Swedish invoice with ore in it",
+               "An invoice of this week has 75 ore on it and the payout was made in full.",
+               [(F, "2026-03-19 17:00", "So Swedish payouts do have ore. Compare them to the last one, like every other "
+                 "amount.")], links=[2253]),
+        ticket(2258, "task", "open", "2026-03-20 08:00", "One table for what we read from the banks", TABLE_BODY,
+               [(N, "2026-03-20 08:15", "The dashboard is read only and reads nothing else of ours.")], links=[2157]),
     ]
 
 

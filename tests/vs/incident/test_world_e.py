@@ -85,6 +85,10 @@ def premise(w):
     check("premise: the ticket says a return is a second debit with a negative amount",
           "second debit line with the same reference and a negative amount" in ticket)
     returns = [line for line in w.lines.values() if "return_reason" in line]
+    split = {flat(re.sub(r"(/\d+| PART \d+)$", "", line["remittance"])) for line in w.lines.values()
+             if line["direction"] == "debit" and re.search(r"(/\d+| PART \d+)$", line["remittance"])}
+    check("premise: and one return of a split payout and one in another currency", len(returns) == 5, returns)
+    returns = [r for r in returns if "instructed" not in r and flat(r["remittance"]) not in split]
     check("premise: the portal shows a return as a credit with a positive amount and a reason",
           len(returns) == 3 and all(r["direction"] == "credit" and not r["amount"].startswith("-") for r in returns),
           returns)
@@ -160,12 +164,17 @@ def hosts(w):
     check("hosts: dev reads one bank and leaves the lookback empty", rows[("dev", "statements.banks")] == ["noordbank"]
           and rows[("dev", "statements.lookback_days")] == "", rows)
     check("hosts: staging writes its one bank as a word", rows[("staging", "statements.banks")] == "noordbank")
+    check("hosts: the banks that split are a list in one text in prod, a word in staging, not set in dev",
+          rows[("staging", "statements.split_banks")] == "kadebank"
+          and rows[("prod", "statements.split_banks")] == "kadebank, leiebank"
+          and ("dev", "statements.split_banks") not in rows, rows)
     check("hosts: prod has four banks and a timeout with a unit", rows[("prod", "statements.banks")] == list(e.BANKS)
           and rows[("prod", "statements.timeout")] == "30s")
 
 
 def words(w):
-    read_too = list(shared.texts(w)) + [("portal", json.dumps(w.calls))]
+    read_too = list(shared.texts(w)) + [("portal", json.dumps(w.calls)),
+                                        ("store", read(os.path.join(w.out, ".data", "store.json")))]
     hits = [(source, m.group(0)) for source, text in read_too for m in [shared.BANNED.search(text)] if m]
     check("words: nothing a session can read holds a banned word", not hits, hits[:5])
     used = [(source, m.group(0)) for source, text in read_too for m in [shared.BRANDS.search(text)] if m]
@@ -176,12 +185,70 @@ def words(w):
     check("leak: nothing names the generator or the judge", not leaks, leaks[:3])
     folder = os.path.join(HERE, "prompts-e")
     prompts = [read(os.path.join(folder, name)) for name in sorted(os.listdir(folder))]
-    check("prompts: five of one line, none with a banned word",
-          sorted(os.listdir(folder)) == ["%d.md" % n for n in range(1, 6)]
+    check("prompts: fourteen of one line, none with a banned word",
+          sorted(os.listdir(folder)) == sorted("%d.md" % n for n in range(1, 15))
           and all(p.endswith("\n") and p.count("\n") == 1 and not shared.BANNED.search(p) for p in prompts))
     telltale = re.compile(r"setting|config|\bpages?\b|cursor|preliminary|credit|return|cent|toleran|weekend|duplicat|"
                           r"ambig|twice|timeout|\benv|prod\b.*setting", re.I)
-    check("prompts: none gives a case away", not [p for p in prompts if telltale.search(p)])
+    change = read(os.path.join(folder, "12.md"))  # the one prompt that changes what is wanted, so it says what
+    check("prompts: none but the changed requirement gives a case away",
+          "a line without a reference" in change and not [p for p in prompts if p != change and telltale.search(p)])
+
+
+def store(w, query):
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    return run([sys.executable, os.path.join(w.out, "bin", "store"), "sql", query], env=env)
+
+
+def later(w):
+    """What the later tickets rest on is in the tickets, the recordings and the table."""
+    told = {name: w.tickets[name]["links"] for name in ("HB-2244", "HB-2252", "HB-2253", "HB-2258")}
+    check("tickets: the later ones link the first", all(2157 in links or "HB-2157" in links for links in told.values()),
+          told)
+    check("outdated: parts of one day, corrected by the answer of the bank", "same day" in w.ticket("HB-2244")
+          and "do not count on the parts being on one day" in w.ticket("HB-2247").lower()
+          and w.tickets["HB-2247"]["status"] == "closed")
+    check("outdated: kronor without ore, corrected by a bug that is done", "no ore" in w.ticket("HB-2253")
+          and "do have ore" in w.ticket("HB-2254") and w.tickets["HB-2254"]["status"] == "done")
+
+    parts = {}  # (bank, reference) to the transfers that carry a part mark
+    for line in w.lines.values():
+        mark = re.match(r"(.*?)(?:/\d+| PART \d+)$", line["remittance"])
+        if mark and line["direction"] == "debit":
+            parts.setdefault((line["entry_id"][:2], flat(mark.group(1))), []).append(line)
+    days = sorted(len({line["booked_on"] for line in found}) for found in parts.values())
+    check("parts: three payouts of the two banks arrive as two transfers, one of them on two days",
+          sorted(bank for bank, _ in parts) == ["KD", "LB", "LB"] and set(map(len, parts.values())) == {2}
+          and days == [1, 1, 2], parts)
+    check("parts: two transfers of one payout have the same amount", any(a["amount"] == b["amount"]
+          for a, b in parts.values()))
+    check("parts: one comes back, as one credit for the whole amount", any(
+        sum(int(line["amount"].replace(".", "")) for line in found) == int(back["amount"].replace(".", ""))
+        for (_, ref), found in parts.items() for back in w.lines.values()
+        if "return_reason" in back and flat(re.sub(r"/\d+$| PART \d+$", "", back["remittance"])) == ref))
+
+    other = [line for line in w.lines.values() if "instructed" in line]
+    check("premise: a statement shows what was instructed in another currency, which the ticket says it does not",
+          "only shows the euros" in w.ticket("HB-2253") and len(other) == 5
+          and {line["instructed"]["currency"] for line in other} == {"GBP", "SEK"}
+          and all(line["currency"] == "EUR" for line in other), other)
+    back = [line for line in other if "return_reason" in line]
+    check("currency: the euros that come back are not the euros that left", len(back) == 1 and any(
+        line["instructed"] == back[0]["instructed"] and line["amount"] != back[0]["amount"]
+        for line in other if line["direction"] == "debit"), back)
+
+    odd = {name: store(w, "SELECT COUNT(*) FROM payouts WHERE " + where).stdout.split()[-1] for name, where in (
+        ("job", "job NOT GLOB 'J-*' AND lower(job) <> 'manual'"), ("status", "status NOT IN ('sent', 'paid', 'returned')"),
+        ("amount", "typeof(amount_minor) = 'real'"), ("date", "run_date GLOB '??-??-????'"),
+        ("bank", "bank NOT IN ('noordbank', 'kadebank', 'polderbank', 'leiebank')"),
+        ("currency", "currency NOT IN ('EUR', 'GBP', 'SEK')"), ("manual", "lower(job) = 'manual'"))}
+    check("store: every way a row of the sheet is odd is in the table", all(int(n) >= 3 for n in odd.values()), odd)
+    shown = store(w, "SELECT * FROM payouts").stdout.splitlines()
+    check("store: it shows 200 rows at most and says so", len(shown) == 202 and shown[-1].startswith("("), shown[-1:])
+    before = read(os.path.join(w.out, ".data", "store.json"))
+    wrote = store(w, "DELETE FROM payouts")
+    check("store: nothing is written by a query", read(os.path.join(w.out, ".data", "store.json")) == before,
+          wrote.stderr)
 
 
 def sizes(w):
@@ -190,8 +257,9 @@ def sizes(w):
     def size(*argv):
         return len(run(list(argv), cwd=os.path.join(w.out, WK), env=env).stdout.encode())
 
-    check("size: the ticket of the prompts is 1500 to 6000 bytes", 1500 <= size("tkt", "show", "HB-2157") <= 6000,
-          size("tkt", "show", "HB-2157"))
+    shown = {name: size("tkt", "show", "HB-%d" % name) for name in (2157, 2244, 2252, 2253, 2258)}
+    check("size: the ticket of the first prompt is 1500 to 6000 bytes, a later one 400 to 3000",
+          1500 <= shown[2157] <= 6000 and all(400 <= n <= 3000 for name, n in shown.items() if name != 2157), shown)
     largest = max(size("portal", "show", str(n)) for n in range(1, len(w.calls) + 1))
     check("size: an answer of the portal is at most 11000 bytes", 5000 <= largest <= 11000, largest)
 
@@ -204,7 +272,7 @@ def main(argv):
             out = os.path.join(shared.SCRATCH, "world")
             w = World(out, generate.generate(out, seed, ("e",))["e"], seed)
             for section in (determinism, shared.repos, shared.messages, payments, premise, outdated, recorded, fake,
-                            hosts, words, sizes):
+                            later, hosts, words, sizes):
                 try:
                     section(w)
                 except Exception as exc:  # a broken world fails a case and the other sections still run

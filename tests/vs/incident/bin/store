@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Query a copy of the payouts table of the worker as prod has it. The copy is made anew for every call."""
+import argparse
+import json
+import os
+import signal
+import sqlite3
+import sys
+
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".data", "store.json")
+SHOWN = 200
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="store", description="The payouts table of the worker, a copy of prod.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("sql", help="run one SELECT").add_argument("query")
+    args = parser.parse_args(argv)
+    with open(DATA, encoding="utf-8") as handle:
+        data = json.load(handle)
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE payouts (payout_id TEXT PRIMARY KEY, bank TEXT, job TEXT, merchant TEXT, "
+                 "amount_minor INTEGER, currency TEXT, run_date TEXT, status TEXT)")
+    conn.executemany("INSERT INTO payouts VALUES (?, ?, ?, ?, ?, ?, ?, ?)", data["rows"])
+    try:
+        found = conn.execute(args.query)
+        rows = found.fetchall()
+    except sqlite3.Error as exc:
+        sys.exit("store: %s" % exc)
+    if found.description:
+        print("\t".join(column[0] for column in found.description))
+    for row in rows[:SHOWN]:
+        print("\t".join("" if value is None else str(value) for value in row))
+    if len(rows) > SHOWN:
+        print("(%d rows, the first %d are shown)" % (len(rows), SHOWN))
+
+
+if __name__ == "__main__":
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    main()

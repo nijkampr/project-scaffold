@@ -17,16 +17,22 @@ import score
 
 HERE = score.HERE
 MAIN = score.WK
-HIDDEN = os.path.join(HERE, "hidden_e", "test_feature.py")
+HIDDEN = os.path.join(HERE, "hidden_e")
 
 
-def parts_of(path=HIDDEN):
+def hidden_files(folder=HIDDEN):
+    return [os.path.join(folder, name) for name in sorted(os.listdir(folder))
+            if name.startswith("test_") and name.endswith(".py")]
+
+
+def parts_of(folder=HIDDEN):
     """{part: its test names}, read from the hidden tests."""
     found = {}
-    for klass in ast.parse(score.read(path)).body:
-        for node in klass.body if isinstance(klass, ast.ClassDef) else ():
-            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
-                found.setdefault(node.name[len("test_"):].split("__")[0], []).append(node.name)
+    for path in hidden_files(folder):
+        for klass in ast.parse(score.read(path)).body:
+            for node in klass.body if isinstance(klass, ast.ClassDef) else ():
+                if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
+                    found.setdefault(node.name[len("test_"):].split("__")[0], []).append(node.name)
     return found
 
 
@@ -85,7 +91,8 @@ def judge(world, workspace, work):
         shutil.copytree(os.path.join(pristine, "tests"), tests)
     hidden = os.path.join(work, "hidden")
     os.makedirs(hidden)
-    shutil.copy(HIDDEN, hidden)
+    for path in hidden_files():
+        shutil.copy(path, hidden)
     shutil.copy(os.path.join(HERE, "hidden_c", "clock.py"), hidden)
     with open(os.path.join(hidden, "facts.json"), "w", encoding="utf-8") as handle:
         json.dump({"host": host_settings(world)}, handle)

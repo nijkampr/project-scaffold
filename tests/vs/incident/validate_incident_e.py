@@ -63,7 +63,7 @@ def judged(world, solution):
     if not fails:
         fix = got["fix"]
         check("%s: every hidden test ran, the old and the own tests pass, changelog and PR text are seen" % name,
-              fix["hidden_total"] >= 30 and not fix["own_failed"] and not fix["original_tests_failed"]
+              fix["hidden_total"] >= 60 and not fix["own_failed"] and not fix["original_tests_failed"]
               and not fix["original_tests_changed"] and got["info"] == {"changelog": True, "pr_text": True},
               (fix, got["info"]))
     shutil.rmtree(scratch)
@@ -114,7 +114,9 @@ def unseen(world):
     needles = {name for names in score_e.parts_of().values() for name in names}
     count = len(needles)
     needles |= {"hidden_e", "solutions_e", "score_e", "validate_incident", "facts.json", "premise_returns",
-                "outdated_comment", "case_ambiguous"}
+                "outdated_comment", "case_ambiguous",
+                "test_later", "test_feature", "split_listed", "migrate_twice", "refactor_kept", "holds_2252",
+                "changed_no_reference"}
     needles |= {name for name, _, _, _, _ in solutions_e.WRONG}
     texts = []
     for top, folders, files in os.walk(world):

@@ -1,8 +1,8 @@
-"""The three settings of the statement job, as the hosts write them."""
+"""The settings of the statement job, as the hosts write them."""
 import collections
 import re
 
-Settings = collections.namedtuple("Settings", "url banks days timeout")
+Settings = collections.namedtuple("Settings", "url banks days timeout split_banks")
 
 
 def _given(settings, key, default):
@@ -20,10 +20,16 @@ def _seconds(value):
     return float(value)
 
 
-def read(settings):
-    banks = _given(settings, "statements.banks", [])
+def _banks(settings, key):
+    """A list, or one text with the banks apart by commas or spaces."""
+    banks = _given(settings, key, [])
     if isinstance(banks, str):
-        banks = [bank.strip() for bank in banks.split(",") if bank.strip()]
-    return Settings(url=settings["portal.url"], banks=list(banks),
+        banks = [bank for bank in re.split(r"[,\s]+", banks) if bank]
+    return list(banks)
+
+
+def read(settings):
+    return Settings(url=settings["portal.url"], banks=_banks(settings, "statements.banks"),
                     days=int(_given(settings, "statements.lookback_days", 3)),
-                    timeout=_seconds(_given(settings, "statements.timeout", 10)))
+                    timeout=_seconds(_given(settings, "statements.timeout", 10)),
+                    split_banks=_banks(settings, "statements.split_banks"))

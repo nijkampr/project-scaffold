@@ -27,7 +27,7 @@ import validate_incident_e  # noqa: E402
 from prove_incident_d import mutants_of  # noqa: E402
 from validate_incident import git, read, write  # noqa: E402
 
-NEW = ("statement_settings.py", "matching.py", "statements.py", "banks/portal.py")
+NEW = ("statement_settings.py", "matching.py", "statements.py", "migrate.py", "banks/portal.py")
 
 
 def graded(world, solution, change=None):

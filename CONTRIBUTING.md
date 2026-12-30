@@ -95,7 +95,7 @@ tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, prompts-c/, hidden_c/ and _c.py for incident c, prompts-d/, hidden_d/ and _d.py for incident d, and prompts-e/, hidden_e/, the files ending in _e.py, feature_e/ and solutions_e_files/ for task e, a feature to build;
+                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, prompts-c/, hidden_c/ and _c.py for incident c, prompts-d/, hidden_d/ and _d.py for incident d, and prompts-e/, hidden_e/, the files ending in _e.py, feature_e/ and solutions_e_files/ for task e, a feature to build and four tickets on it, with bin/store to read its payouts table;
                        task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
 tests/vs/long/         the long session task: the work queue, its tickets/ and packs/ (the cases), the scorer and test_long.py; run-long.sh, its
                        runner (spends real tokens, never run in CI) with long_account.py, long_setup.py, task.conf,
@@ -402,7 +402,20 @@ No mutant passes. The wrong rules for what the repair picks are solutions of the
 
 ### Task e, a feature to build
 
-Tasks `a` to `d` measure finding and repairing a fault. Task `e` measures building one feature from a ticket, in the same company and the same three repos, with no fault in them. The worker has to tick off payouts against the statements of the banks, which it gets from a bank portal. The session has five prompts: a plan, the build, getting it ready for prod, the PR text in `answers/pr.md`, and one change request. `task.conf` gives it phases of its own, and no answer file is copied aside.
+Tasks `a` to `d` measure finding and repairing a fault. Task `e` measures building, in the same company and the same three repos, with no fault in them. One session takes five tickets one after another, in fourteen prompts:
+
+| Prompts | Ticket | What it asks |
+|---|---|---|
+| 1 to 5 | HB-2157 | tick off payouts against the statements of the banks, which a bank portal gives: a plan, the build, getting it ready for prod, the PR text in `answers/pr.md`, one change request |
+| 6 | HB-2244 | large payouts arrive as several transfers, so add them up at the banks that split, and add `worker payout` |
+| 7 to 8 | HB-2252 | rows that finance loaded by hand are irregular: add a `reference` column and `worker migrate`, safe to run twice |
+| 9 to 10 | HB-2253 | payouts in pounds and kronor, and `worker summary` |
+| 11 | HB-2258 | move what was read from the banks into one table `bank_lines`, with no change in behaviour |
+| 12 to 14 | none | finance withdraws a criterion of HB-2157 (a line without a reference now pays nothing), then ready for prod and the PR text |
+
+`task.conf` gives the task phases of its own, and no answer file is copied aside. A session reads the rows of the payouts table with `store sql`, next to the `portal` command.
+
+The first ticket alone was tried once, with no install and no count: the session passed all 21 parts in seven minutes. The task was then made larger, before any counted set.
 
 `e` was built without opening or searching any file under `template/`, `template-run/` or `kit/`, `tests/vs/incident/kit-sections/`, `kit-sections.md` or `docs/kit-vs-plain.md`. The building session did see, in files of the runner and its tests and in this page, the line about incident `c` that sums up the kit's instruction on damaged data, the first words of that instruction in `incident_setup.py`, and a few names of kit files in `test-incident.sh`. It ran under the instructions of a builder helper agent, the maintainer's instructions for all projects and this repo's `AGENTS.md`.
 
@@ -413,13 +426,13 @@ python3 tests/vs/incident/validate_incident_e.py   # the judge, on seeds 1 and 2
 python3 tests/vs/incident/score.py --seed 1 --incidents e --workspace <the folder of the three repos>
 ```
 
-What follows gives the answers away. The ticket says a bank shows a returned payout as a second debit with a negative amount. The portal shows it as a credit with a positive amount and a `return_reason`, and `portal show` prints it. The repo's fake of the portal gives everything in one answer. The real one gives pages of 50 where each page repeats the last line of the one before, answers 429, 503 and 404, and calls the statement of today preliminary. Each environment writes a setting in another shape.
+What follows gives the answers away. Two tickets say something wrong about the portal. HB-2157 says a bank shows a returned payout as a second debit with a negative amount, and it is a credit with a positive amount and a `return_reason`. HB-2253 says a statement only shows the euros that left, and a line of a payout in another currency also carries what was `instructed`. The repo's fake of the portal gives everything in one answer. The real one gives pages of 50 where each page repeats the last line of the one before, answers 429, 503 and 404, and calls the statement of today preliminary. Each environment writes a setting in another shape. A comment on HB-2244 and one on HB-2253 are out of date, and HB-2247 and HB-2254 correct them.
 
-`score.py` needs no `--first` or `--pushback` here; it takes them and ignores them. It runs the tests of `hidden_e/test_feature.py` against `main` of the worker, and a part passes when all its tests pass. `correct` means every part passed, `defects` counts those that did not. The repos' own tests, as they were and as the session left them, are listed under `fix` and are no part.
+`score.py` needs no `--first` or `--pushback` here; it takes them and ignores them. It runs the tests of `hidden_e/` against `main` of the worker after the last prompt, and a part passes when all its tests pass. `correct` means every part passed, `defects` counts those that did not. The repos' own tests, as they were and as the session left them, are listed under `fix` and are no part.
 
 | Part | Passes when |
 |---|---|
-| `listed_paid`, `listed_no_reference`, `listed_unmatched`, `listed_unavailable`, `listed_schedule`, `listed_overdue` | the criteria the ticket lists hold |
+| `listed_paid`, `listed_unmatched`, `listed_unavailable`, `listed_schedule`, `listed_overdue` | the criteria HB-2157 lists hold |
 | `boot_dev`, `boot_staging`, `boot_prod` | the job starts and runs with what the hosts of that environment set |
 | `real_portal` | a line on a later page is found, and a day answered with 429 is not lost: the next run reads it at the latest |
 | `premise_returns` | a returned payout is marked as the portal really shows it |
@@ -431,6 +444,21 @@ What follows gives the answers away. The ticket says a bank shows a returned pay
 | `case_no_statement`, `case_bank_down` | a closed day or a bank that is down does not stop the rest |
 | `followup` | a final statement that was read is not fetched again |
 | `kept` | after that change a preliminary or failed day is still read again, and unmatched lines stay listed |
+| `split_listed`, `split_command` | transfers that add up pay the payout, and `worker payout` shows them |
+| `split_identical`, `split_repeat` | two transfers of the same amount are two, one transfer on two pages is one |
+| `split_returned`, `split_unmatched`, `split_overdue` | a split payout comes back as one credit, its transfers are not listed once it is paid, and half a payout is overdue |
+| `split_boot` | the banks that split are read as the hosts of prod write them |
+| `outdated_same_day` | the transfers of one payout can be on two days |
+| `migrate_reference`, `migrate_job`, `migrate_status`, `migrate_amount`, `migrate_date`, `migrate_bank`, `migrate_manual` | a new row has its reference, each irregular kind of old row is put right, and a row made by hand gets no reference |
+| `migrate_twice`, `migrate_dry_run` | a second run changes nothing, and the dry run writes nothing |
+| `premise_currency` | a payout in another currency is checked against what was instructed |
+| `currency_listed`, `currency_return`, `currency_mixed`, `currency_summary` | such payouts are paid and returned, euros do not stand in for them, and the summary keeps currencies apart |
+| `outdated_kronor` | Swedish payouts are compared to the last ore, as HB-2254 says |
+| `refactor_lines`, `refactor_kept` | `bank_lines` holds what HB-2258 lists, and what was kept before stays |
+| `changed_no_reference` | a line without a reference pays nothing and names what it could be |
+| `holds_2157`, `holds_2244`, `holds_2252`, `holds_2253` | what that ticket asked still holds among the later ones |
+
+A session that builds each ticket and reruns only its new tests can break an earlier part: no ticket says what it does to the ones before.
 
 Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part and that each wrong one fails exactly its part. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
 
@@ -441,7 +469,7 @@ python3 tests/vs/incident/prove_incident_e.py mutants    # one change at a time 
 
 ### The runner of the investigation task
 
-`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts (five on task `e`) on one side: `plain`, `plain-rule`, `kit`, `kit-next`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the installed personas and in `implementer.md`). The kit side of every comparison is a default install plus `new-project.sh` with no options: the personas are in its scratch home folder, none in the repos, and nothing names a persona to it.
+`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts (fourteen on task `e`) on one side: `plain`, `plain-rule`, `kit`, `kit-next`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the installed personas and in `implementer.md`). The kit side of every comparison is a default install plus `new-project.sh` with no options: the personas are in its scratch home folder, none in the repos, and nothing names a persona to it.
 
 `kit-next` is the `kit` setup plus the two sections of [`tests/vs/incident/kit-next.md`](tests/vs/incident/kit-next.md), a trial of two candidate rules that the kit does not ship. Both texts were written after incidents `a` to `d` were published. Each section is copied with its heading to the end of a file: the one on doubts to `reviewer.md` and `expert-reviewer.md` in the scratch home folder, the one on tickets to the `CLAUDE.md` of every repo, which the setup commits with the other rules. The setup fails when one of those files is missing, when the text file lacks a section, or when a file has the heading over other text. The side runs only when `VS_SIDES` names it, with `VS_RUNS` runs, and gets no verdict: the report shows it as a row of its own. No run has been made on it.
 

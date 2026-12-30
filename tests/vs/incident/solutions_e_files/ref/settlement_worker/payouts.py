@@ -2,7 +2,7 @@
 import datetime as dt
 import logging
 
-from settlement_worker import bankfile, calendar
+from settlement_worker import bankfile, calendar, migrate
 
 log = logging.getLogger("payouts")
 
@@ -11,8 +11,9 @@ OVERDUE_AFTER = 3  # banking days
 
 def record(conn, payout_id, bank, job, merchant, amount_minor, currency, run_date):
     conn.execute(
-        "INSERT INTO payouts (payout_id, bank, job, merchant, amount_minor, currency, run_date) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)", (payout_id, bank, job, merchant, amount_minor, currency, run_date))
+        "INSERT INTO payouts (payout_id, bank, job, merchant, amount_minor, currency, run_date, reference) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (payout_id, bank, job, merchant, amount_minor, currency, run_date, migrate.reference_of(job)))
 
 
 def send(conn, bank, run_date, rows, settings, sink):
