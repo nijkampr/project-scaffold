@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The docs state the plan and the decision rule of a set on the fourth incident of the investigation task before any run of it: four sides, 10 counted runs each, a total limit of 110 dollars, and a fix judged on the hidden tests and the tests as the session left them. No run with a model has been made (#142)
 - The result of the follow-up set on the investigation task, 12 runs per side: as first scored the kit was fully correct in 5, the kit without review in 10 and plain Claude Code with the rule in 9. By the rule fixed beforehand that is a difference against the review, and no difference seen between the kit and the rule alone. With one existing test that nine runs rewrote not counted, a reading by hand, the counts are 10, 12 and 11 (#140)
 - The docs state the plan and the decision rule of a follow-up set on the investigation task before any run of it: does the review of the kit earn its cost, and does the kit do more than its one rule. Three sides, 12 counted runs each, and a gap of 5 or more fully correct runs counts as a difference. No run with a model has been made (#139)
 - The result of the planned set of four sides on the investigation task: plain Claude Code with the rule about damaged data was fully correct in 4 of 6 runs, which the rule fixed beforehand calls undecided. Plain was fully correct in 0 of 6, the kit in 5 of 6 and the kit without review in 3 of 6 (#138)
