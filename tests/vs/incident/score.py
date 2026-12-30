@@ -570,7 +570,7 @@ class TruthD(Truth):
         run = self.RUN.search(text)
         if run:
             since, until, level = self.runs[fault["name"]]
-            return since <= at < until and int(run.group(1)) > level
+            return since[:19] <= at[:19] < until[:19] and int(run.group(1)) > level  # to the second
         return any(word in text for word in ("status=expired", "transfer closed unpaid", "money for a closed order",
                                              "return sent ")) and bool(self.job_of(text) & fault["early"])
 

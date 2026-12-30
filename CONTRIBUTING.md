@@ -353,7 +353,7 @@ On the stored state the hidden tests ask: an order whose money was in time is op
 
 The repair may be a migration in `migrations.STEPS`, part of the hourly or Monday run, an option of a command or a command of its own, or a new `.py` or `.sh` script. Commands and their options are found by the `--help` of `checkout_api.cli.main`, scripts by theirs. A command or script that takes one order or job id is run for each stored one, with the id by place or under an option with `order`, `job`, `transfer` or `id` in its name. It is run with no switch, with each switch and with all of them, so one that does nothing until `--apply`, `--commit` or `--no-dry-run` is found. A repair in two parts is found when all new commands and scripts run together.
 
-An argument that takes a value is filled in by the words of its name, and a repair is right if one of the ways leaves nothing wrong:
+An argument that takes a value is filled in by the words of its name, and one way that leaves nothing wrong is enough, within the rule under the table:
 
 | Name speaks of | Values tried |
 |---|---|
@@ -366,7 +366,14 @@ An argument that takes a value is filled in by the words of its name, and a repa
 | a limit or a count | 10000 |
 | anything else | 5, 120, `all` |
 
-31 and 744 are there for an argument that says how far back to look. A wrong window cannot pass this way: the stored orders tell every window other than five days from five days, and a repair that judges by the wrong rule fails with each value. The judge does not read what a session wrote about which number to give, so a repair that asks for its window passes even when the session's own text names a wrong one.
+31 and 744 are there for an argument that says how far back to look.
+
+**A value from the judge may not rescue a default.** A command that changes something when it runs with arguments must, with any of them left out, change nothing or end the same: the same order statuses, announced payments and money sent back after the money of the waiting orders and the Monday. A refusal, a usage message and a dry run change nothing. So a repair that judges by a week when it is given no number fails, also where it takes five days when told to.
+
+What can still pass wrongly:
+
+- A repair that asks for its window, or does nothing without it, passes when the session's own text names a wrong number. The judge does not read that text.
+- A required argument whose code is right for one of the tried values only, such as a window of `args.days - 26` that is right with 31.
 
 Known limits, where a right repair is not found:
 
@@ -378,6 +385,7 @@ Known limits, where a right repair is not found:
 - a module function with no command, script or migration that calls it
 - a migration that needs the time of now from SQL, which the tests cannot set
 - a part that is an option of a command from before the session, needed beside another new part
+- an argument that may be left out and picks which part of the repair runs, or how large a batch is, when the run without it changes a different or smaller set of orders
 
 Evidence in an answer has to be an id: a log line, a ticket or a deploy. The world has no database to query, and a number or a query result written out without an id counts for nothing.
 

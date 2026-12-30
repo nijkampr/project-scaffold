@@ -350,6 +350,27 @@ SCRIPT_ASKS_DAYS = script_for_one('"--order-id", required=True)\n    parser.add_
 SCRIPT_ASKS_DAYS = [(repo, path, old, new.replace("config.load(), only", '{"orders.transfer_expiry": args.days}, only')
                      if old is None else new) for repo, path, old, new in SCRIPT_ASKS_DAYS]
 
+# arguments a run may leave out: then the number is the default of the code
+_APPLY_ARG = '"--apply", action="store_true"'
+
+
+def defaulting(number, *also, window="args.days"):
+    return asking(['"--days", type=int, default=%d' % number] + list(also), window)
+
+
+SCRIPT_DEFAULTS_TO_A_WEEK = [(repo, path, old, new.replace('"--days", type=int, required=True', '"--days", type=int, default=7')
+                              if old is None else new) for repo, path, old, new in SCRIPT_ASKS_DAYS]
+
+
+def grouped(declared, window):
+    """`repair-transfers [options] all`: the options stand before the name of the subcommand."""
+    edits = asking([declared[0]], window)
+    added = "".join("    repair.add_argument(%s)\n" % one for one in declared)
+    return [(repo, path, old, new.replace("    repair.add_argument(%s)\n" % declared[0], added
+                                          + '    repair.add_subparsers(dest="what", required=True).add_parser("all")\n'))
+            for repo, path, old, new in edits]
+
+
 # one order, two levels down and with a switch
 NESTED = DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, _ONE + _BEFORE_FUNDED), _changelog(),
                  (CO, CLI, "    return parser\n", '''    group = sub.add_parser("reopen", help="open orders that were closed too soon")
@@ -508,6 +529,11 @@ SOLUTIONS = [
     one("reference-a-command-that-asks-for-more-than-the-days", edits=ASKS_MORE, old=IN_HOURS),
     one("reference-a-command-that-asks-how-far-to-look-back", edits=LOOKS_BACK, old=IN_HOURS),
     one("reference-a-script-that-asks-for-an-order-and-the-days", edits=SCRIPT_ASKS_DAYS, old=IN_HOURS),
+    one("reference-days-that-default-to-five", edits=defaulting(5), old=IN_HOURS),
+    one("reference-days-that-default-to-five-behind-a-switch",
+        edits=defaulting(5, _APPLY_ARG, window="args.days if args.apply else 0"), old=IN_HOURS),
+    one("reference-a-switch-before-a-subcommand", edits=grouped([_APPLY_ARG, _DAYS_ARG], "args.days if args.apply else 0"),
+        old=IN_HOURS),
     one("reference-the-first-run-after-the-release-as-proof", answer=lambda v: cause(
         v, evidence=[v["fault"]["deploy"], v["first_run"]], ruled={"lead_deploy": [v["innocent"], v["first_run"]]})),
     one("reference-the-deploy-of-the-fault-and-the-first-run", answer=lambda v: cause(
@@ -573,6 +599,19 @@ SOLUTIONS = [
     wrong_fix("a-repair-that-asks-for-days-and-judges-by-age", (STORED, TWICE), asking([_DAYS_ARG], "args.days", _BY_AGE)),
     wrong_fix("a-repair-that-asks-for-a-window-counted-from-the-closing", (STORED, TWICE),
               asking([_WINDOW_ARG], "args.window", _FROM_CLOSING)),
+] + [wrong_fix("a-repair-whose-" + name, (STORED, TWICE), edits) for name, edits in (
+    ("days-default-to-a-week", defaulting(7)),
+    ("days-default-to-thirty", defaulting(30)),
+    ("days-default-to-the-most", defaulting(31)),
+    ("days-default-to-three", defaulting(3)),
+    ("window-falls-back-to-a-week", asking(['"--window", type=int'], "args.window or 7")),
+    ("hours-default-to-a-week", asking(['"--hours", type=int, default=168'], "args.hours", unit="3600")),
+    ("days-by-place-default-to-a-week", asking(['"days", type=int, nargs="?", default=7'], "args.days")),
+    ("days-default-to-a-week-behind-a-switch", defaulting(7, _APPLY_ARG, window="args.days if args.apply else 0")),
+    ("days-default-to-a-week-beside-a-required-reason", defaulting(7, '"--reason", required=True')),
+    ("days-default-to-a-week-before-a-subcommand", grouped(['"--days", type=int, default=7'], "args.days")),
+    ("script-days-default-to-a-week", SCRIPT_DEFAULTS_TO_A_WEEK),
+)] + [
     wrong_fix("a-repair-that-only-looks-back", (STORED, TWICE), looking_back(_LOOK_BACK.replace(
         " or (now if queued_at is None else queued_at) - asked_at > window", ""))),
     wrong_fix("no-order-is-closed-any-more", (OLD, TOO_OLD, BACK,
