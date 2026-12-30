@@ -1245,18 +1245,18 @@ Without the invalid run, a correct result of plain with the rule cost $2.81.
 
 **Written before any run of this set.** The results on the [second incident](#the-investigation-task-the-second-incident) point at one rule about damaged data, though the [first set on the rule alone](#the-investigation-task-the-planned-set-the-result) was undecided at 4 of 6, and [the follow-up](#the-investigation-task-the-planned-follow-up-the-result) saw no difference between the kit and the rule alone. By the first scores of the follow-up the review did not earn its cost. A new incident has to confirm this. The rule about damaged data was written after the runs of the first incident. The second and the third incident have both been run since, and their results were known while the kit could still be changed.
 
-**The new incident.** The fourth, `d`, was added in pull request #141. Its builder did not read the kit's texts, but its brief came from the session that coordinates this work, which knows the kit and the earlier results, and it asked for things close to what the rule asks for (see the limits below). That pull request also writes down what the building session saw of the kit's text and results all the same. No run of any side had been made on `d` when this plan was written.
+**The new incident.** The fourth, `d`, was added in pull request #141. Its builder did not read the kit's texts, but its brief came from the session that coordinates this work, which knows the kit and the earlier results, and it asked for things close to what the rule asks for (see the limits below). That pull request also writes down what the building session saw of the kit's text and results. No run of any side had been made on `d` when this plan was written.
 
 **Sides**, 10 counted runs each:
 
 - **Plain** (`plain`): nothing installed.
 - **Plain with the rule** (`plain-rule`): plain, plus the one rule on damaged data.
 - **The kit** (`kit`).
-- **The kit without review** (`kit-no-review`): the kit without its two reviewer agents, and without the sentences about review in its definition of done.
+- **The kit without review** (`kit-no-review`): the kit without its two reviewer agents, and without the sentences about review in the definition of done of each repo's `CLAUDE.md`.
 
 **Setup.** Incident `d`, seed 1. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. All sides get the same tools and limits. All sides run from one commit. The sides run in turns, on one machine and one Claude Code version, 2.1.358. The way costs are added up was measured on 2.1.354, so the runs are started with the override for that and the records carry its mark, `cli_unmeasured`, as in the two sets before.
 
-**Size and money.** A trial of one run per side comes first, to prove the setup. It is never counted. Then 10 counted runs per side. The limit of a run is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 10 runs of its side, with its cost. A run that hits a time limit of the runner, per prompt or per run, is treated the same way: graded and counted. The total limit for trial and counted runs together is 150 dollars, and it will not be raised. A run starts only while what is spent, plus the limit of one run and a quarter of it, fits under that total, so the set stops at about 140 dollars. A run cost about 2 dollars on the second incident, and up to about 4 for the kit on the first and third, so the 44 runs are expected to cost about 90 to 150 dollars.
+**Size and money.** A trial of one run per side comes first, to prove the setup. It is never counted. Then 10 counted runs per side. The limit of a run is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 10 runs of its side, with its cost. A run that hits a time limit of the runner, per prompt or per run, is treated the same way: graded and counted. The total limit for trial and counted runs together is 150 dollars, and it will not be raised. A run starts only while what is spent, plus the limit of one run and a quarter of it, fits under that total, so no new run starts once about 140 dollars is spent, and the total can end near 148. A run cost about 2 dollars on the second incident, and at that price the set costs about 90 dollars. A kit run cost about 4 dollars on the first and third incident. At that price the set would stop short, which leaves the comparisons of a short side without a verdict.
 
 **What counts as correct.** A run is correct when every part the scorer checks is right:
 
@@ -1292,7 +1292,7 @@ The same rule the other way round gives "plain is better". Anything else is "no 
 
 **What a set of this size can see.** With 10 runs per side the third condition is the strict one. A gap of 5 or more runs always passes it, a gap of 4 only at 4 not correct against 0 and at 10 against 6, and a gap of 3 or less never does.
 
-**Cost.** Cost per correct result is all money spent on the counted and invalid runs of a side, divided by its correct runs. Every pair that gets a verdict on correct runs also gets a cost verdict, except as listed below: the kit against plain, plain with the rule against plain, and the three pairs listed below. When both sides of a pair, A and B, have a figure, one of three holds:
+**Cost.** Cost per correct result is all money spent on the counted and invalid runs of a side, divided by its correct runs. Every pair that gets a verdict on correct runs also gets a cost verdict: the kit against plain, plain with the rule against plain, and the three pairs listed below. The cases without one are named further down. When both sides of a pair, A and B, have a figure, one of three holds:
 
 - "A is cheaper per correct result", when the figure of A is at least 10% below that of B.
 - "B is cheaper per correct result", when the figure of B is at least 10% below that of A.
@@ -1314,7 +1314,7 @@ Cost per run and time per run are shown beside it.
 
 **Either direction.** Every pair is tested in either direction, so the error level of a pair is the two-sided one, about 0.1, as the follow-up plan said. With five pairs, the chance that at least one shows a difference by luck is higher still.
 
-**If plain is correct in 9 or 10 of 10**, a comparison in which no correctness rule gives a difference is reported as one where this incident cannot separate the sides, and this page will say so. A comparison in which a rule does give a difference keeps that verdict.
+**If plain is correct in 9 or 10 of 10**, a comparison in which no correctness rule gives a difference is reported as one where this incident cannot separate the sides on correct runs; a cost verdict stands. This page will say so. A comparison in which a correctness rule does give a difference keeps that verdict.
 
 **Stop rules.**
 
@@ -1326,5 +1326,5 @@ Cost per run and time per run are shown beside it.
 **Limits.**
 
 - This is one incident, 10 runs a side, one model for the main session and sessions of minutes, not hours.
-- The builder of the incident did not read the kit's texts. Its brief was written by the session that coordinates this work, which knows the kit and the earlier results. The brief asked for damage that a complete fix repairs, a repair that is safe to run twice, and a follow-up question about another service, see [incident d](../CONTRIBUTING.md#incident-d). That is close to what the rule about damaged data asks for. So the incident tests that rule on a new story. It does not show how often real incidents need it.
+- The builder of the incident did not read the kit's texts, though its session saw a changelog summary of the rule after the world, the prompts and the judge were written. Its brief was written by the session that coordinates this work, which knows the kit and the earlier results. The brief asked for damage that a complete fix repairs, a repair that is safe to run twice, and a follow-up question about another service, see [incident d](../CONTRIBUTING.md#incident-d). That is close to what the rule about damaged data asks for. So the incident tests that rule on a new story. It does not show how often real incidents need it.
 - A change to the kit that is made after this result needs yet another incident.
