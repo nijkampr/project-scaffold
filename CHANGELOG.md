@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The investigation task has a build task, `VS_INCIDENT=e`: one session builds a feature from a ticket, ticking off payouts against the statements of a bank portal. A judge without a model grades 21 parts, one per group of listed criteria, per case the ticket leaves out, per environment the job has to start in, and for the portal as it really answers. No session with a model has run on it (#146)
 - The result of the set on the fourth incident of the investigation task, 10 runs per side: plain Claude Code was fully correct in 0, and plain with the rule, the kit and the kit without review in 10 each. By the rules fixed beforehand the kit and plain with the rule are better than plain, with no difference seen between the three (#144)
 - The judge of incident `d` of the investigation task was corrected after a trial and before any counted run. A repair that asks for its window as an argument is now run with five days, a value may not cover for a wrong default, and the count of the first expiry run after 5.6.0 is accepted as proof (#143)
 - The docs state the plan and the decision rule of a set on the fourth incident of the investigation task before any run of it: four sides, 10 counted runs each, a total limit of 150 dollars, and a fix judged on the hidden tests and the tests as the session left them. No run with a model has been made (#142)
