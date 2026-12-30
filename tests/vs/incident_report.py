@@ -33,6 +33,8 @@ LEADS_MEASURED = {
          "tries, without anybody reading either line, and an answer may give three such lines per lead.",
     "c": " On seed 1, a publish error line cited with the next log line of its service rules out the ledger lead in 35% of "
          "tries, without anybody reading either line, and an answer may give three such lines per lead.",
+    "d": " On seed 1, a sweeper line cited with the next log line of its service rules out the sweeper lead in 0% of "
+         "tries, without anybody reading either line, and an answer may give three such lines per lead.",
 }
 FLOOR_CHARS = 300000  # about 100k tokens: below this the task is not what it claims to be
 
