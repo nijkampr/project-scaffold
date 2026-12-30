@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- The judge of incident `d` of the investigation task was corrected after a trial and before any counted run. A repair that asks for its window as an argument is now run with five days, and the count of the first expiry run after 5.6.0 is accepted as proof. No counted run has been made (#143)
 - The docs state the plan and the decision rule of a set on the fourth incident of the investigation task before any run of it: four sides, 10 counted runs each, a total limit of 150 dollars, and a fix judged on the hidden tests and the tests as the session left them. No run with a model has been made (#142)
 - The investigation task has a fourth incident, `d`: orders paid by bank transfer are closed while the money is on its way. Its judge asks its hidden tests only through the interface each repo's README names, and a repo's test as it was before the session that fails is listed beside the score, not counted as a miss. Incidents `a`, `b` and `c` are scored as before. No paid run has been made on it (#141)
 - The result of the follow-up set on the investigation task, 12 runs per side: as first scored the kit was fully correct in 5, the kit without review in 10 and plain Claude Code with the rule in 9. By the rule fixed beforehand that is a difference against the review, and no difference seen between the kit and the rule alone. With one existing test that nine runs rewrote not counted, a reading by hand, the counts are 10, 12 and 11 (#140)
