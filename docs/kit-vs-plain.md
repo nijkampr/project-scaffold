@@ -22,7 +22,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it ran; and [a first look](#work-over-several-sessions-a-first-look): exploratory, one chain per side, the kit cost 8.4% more
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided; and [the planned follow-up on the rule and the review](#the-investigation-task-the-planned-follow-up-on-the-rule-and-the-review); and [its result](#the-investigation-task-the-planned-follow-up-the-result): as first scored a difference against the review, and no difference seen between the kit and the rule alone
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided; and [the planned follow-up on the rule and the review](#the-investigation-task-the-planned-follow-up-on-the-rule-and-the-review); and [its result](#the-investigation-task-the-planned-follow-up-the-result): as first scored a difference against the review, and no difference seen between the kit and the rule alone; and [the plan for a fourth incident](#the-investigation-task-the-fourth-incident-the-plan)
 
 
 ## Results
@@ -1240,3 +1240,57 @@ Without the invalid run, a correct result of plain with the rule cost $2.81.
 - The runs were not isolated in a container.
 - The way costs are added up was measured on Claude Code 2.1.354, and these runs used 2.1.358. In every record the reported and the computed cost agree within 5% and no total dropped.
 - The dollar figures are the ones Claude Code reports.
+
+### The investigation task: the fourth incident, the plan
+
+**Written before any run of this set.** The results on the [second incident](#the-investigation-task-the-second-incident) say that the gain comes from one rule about damaged data, and [the follow-up](#the-investigation-task-the-planned-follow-up-the-result) that the review did not earn its cost. A new incident has to confirm that. The second and the third incident were used while the kit was changed.
+
+**The new incident.** The fourth, `d`, was added in pull request #141. Its builder did not read the kit's texts. That pull request also writes down what the building session saw of the kit's text and results all the same. No run of any side had been made on `d` when this plan was written.
+
+**Sides**, 10 counted runs each:
+
+- **Plain** (`plain`): nothing installed.
+- **Plain with the rule** (`plain-rule`): plain, plus the one rule on damaged data.
+- **The kit** (`kit`).
+- **The kit without review** (`kit-no-review`).
+
+**Setup.** Incident `d`. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. All sides get the same tools and limits. The sides run in turns, on one machine and one Claude Code version, 2.1.358. The way costs are added up was measured on 2.1.354, so the runs are started with the override for that and the records carry its mark, `cli_unmeasured`, as in the two sets before.
+
+**Size and money.** A trial of one run per side comes first, to prove the setup. It is never counted. Then 10 counted runs per side. The limit of a run is 8 dollars, and a run that reaches it is graded and counted as it stands. The total limit for trial and counted runs together is 110 dollars, and it will not be raised. The expected cost is about 2 dollars per run, about 90 dollars in all.
+
+**What counts as correct.** A run is correct when every part the scorer checks is right: the cause, both false leads ruled out with evidence, the outdated statement, the fix and the follow-up question. One rule is new for this incident and is fixed here, before any run:
+
+- The fix is right when the hidden tests pass and the workspace's own tests pass as the session left them.
+- The hidden tests use only the interface that the README files of the repos name.
+- The original copies of the repos' tests still run. A failure there is reported beside the score and is not a miss.
+
+The reason: on the second incident nine runs changed the call form of an internal function and rewrote its test with the behaviour intact, and were marked as misses. The earlier incidents keep their scoring.
+
+**The main question: the kit against plain.** "The kit is better" when all three hold:
+
+1. The number of kit runs that are not correct is at most 0.75 times that of plain.
+2. The gap is at least 2 runs.
+3. A one-sided Fisher's exact test gives p below 0.05.
+
+The same rule the other way round gives "plain is better". Anything else is "no difference seen at this size". Plain with the rule against plain is decided by the same rule.
+
+**What a set of this size can see.** With 10 runs per side the third condition is the strict one. A gap of 5 or more runs always passes it, a gap of 4 only at 4 not correct against 0 and at 10 against 6, and a gap of 3 or less never does.
+
+**Cost.** Cost per correct result is all money spent on a side, invalid runs included, divided by its correct runs. A side with no correct run has none. "The kit is cheaper per correct result" when its figure is at least 10% below that of plain. Cost per run and time per run are shown beside it.
+
+**Beside the main question**, three pairs are read by the looser rule of the follow-up set, scaled to this size: a gap of 4 or more correct runs of 10 is "a difference", anything smaller is "no difference seen at this size".
+
+- The kit against plain with the rule.
+- The kit against the kit without review.
+- The kit without review against plain with the rule.
+
+**If plain is correct in 9 or 10 of 10**, the incident cannot separate the sides, and this page will say so.
+
+**Stop rules.**
+
+- An invalid run is repeated, at most twice per side, and its cost stays in the total of its side.
+- The set stops at the total limit and is then published as it stands.
+- The first scores are published as scored. A later reading by hand is shown beside them and marked as such.
+- "No difference" and "the kit costs more" are valid results and get published.
+
+**Limits.** This is one incident, 10 runs a side, one model for the main session and sessions of minutes, not hours. A change to the kit that is made after this result needs yet another incident.
