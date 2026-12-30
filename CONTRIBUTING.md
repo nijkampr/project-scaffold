@@ -402,7 +402,9 @@ No mutant passes. The wrong rules for what the repair picks are solutions of the
 
 ### The runner of the investigation task
 
-`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `plain-rule`, `kit`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the installed personas and in `implementer.md`). The kit side of every comparison is a default install plus `new-project.sh` with no options: the personas are in its scratch home folder, none in the repos, and nothing names a persona to it.
+`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `plain-rule`, `kit`, `kit-next`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the installed personas and in `implementer.md`). The kit side of every comparison is a default install plus `new-project.sh` with no options: the personas are in its scratch home folder, none in the repos, and nothing names a persona to it.
+
+`kit-next` is the `kit` setup plus the two sections of [`tests/vs/incident/kit-next.md`](tests/vs/incident/kit-next.md), a trial of two candidate rules that the kit does not ship. Each section is copied with its heading to the end of a file: the one on doubts to `reviewer.md` and `expert-reviewer.md` in the scratch home folder, the one on tickets to the `CLAUDE.md` of every repo, which the setup commits with the other rules. The setup fails when one of those files is missing or the text file lacks a section. The side runs only when `VS_SIDES` names it, with `VS_RUNS` runs, and gets no verdict: the report shows it as a row of its own. No run has been made on it.
 
 `plain-rule` is the `plain` setup plus one paragraph: the one in `template/CLAUDE.md` that begins "A fix of a fault is done only when what it already damaged". It is read from that file at setup time, and the setup fails when the file holds it less or more than once. It goes where the kit side has it, in the `CLAUDE.md` of every repo, under the section heading it has in the task's `kit-sections.md`, which is read at setup time too. Setup also fails when the paragraph there differs from the template's. A repo without that file gets one that holds the heading and the paragraph alone. The `settlement-worker` repo has a `CLAUDE.md` of its own, so there both are added at its end. The setup commits them with the message, author and date of the kit side's rules commit. The side runs only when `VS_SIDES` names it. The planned set of four sides and its rule are in [docs/kit-vs-plain.md](docs/kit-vs-plain.md#the-investigation-task-the-planned-set-on-the-rule-alone). Its two commands, both on the same new `--out` folder:
 
@@ -428,6 +430,7 @@ With a cap of 8, runs start until 90 of the 100 dollars are spent. The report of
 bash tests/vs/run-incident.sh --list
 bash tests/vs/run-incident.sh --prepare plain-rule           # builds the side, prints the commands and the difference, no claude
 bash tests/vs/run-incident.sh --prepare kit-no-review        # builds the side, prints the commands and the difference, no claude
+bash tests/vs/run-incident.sh --prepare kit-next             # builds the side, prints the commands and the difference, no claude
 VS=1 VS_MODEL=<model> bash tests/vs/run-incident.sh --trial --total <usd>    # one run per side, not counted
 VS=1 VS_MODEL=<model> bash tests/vs/run-incident.sh --total <usd>            # the counted set
 bash tests/vs/run-incident.sh --report                        # every part of the judge per run and per side, then the verdict
@@ -441,7 +444,7 @@ Read the trial before the counted set. In each record, `cost_resets` should be 0
 |---|---|
 | `VS_CAP`, `VS_CALL_CAP` | $25 per run, $12 per prompt, passed as `--max-budget-usd` |
 | `VS_TIMEOUT`, `VS_RUN_TIMEOUT` | 1800 seconds per prompt, 3600 per run |
-| `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6 (`plain`, `plain-rule` and `kit`), 3 and 1 |
+| `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6 (`plain`, `plain-rule`, `kit` and `kit-next`), 3 and 1 |
 | `VS_SIDES`, `VS_EFFORT` | `plain`, `kit` and `kit-no-review`, `medium`. The runs of a set take turns in the order of `VS_SIDES` |
 | `VS_SEED`, `VS_INCIDENT` | 1 and `a`. With `VS_INCIDENT=b` the prompts come from `prompts-b/`, with `c` from `prompts-c/`, with `d` from `prompts-d/`. Use a new `--out` for another incident or seed |
 | `CLAUDE_CODE_PROMPT_CACHE_TTL` | unset. When set, it reaches every side and is recorded |
