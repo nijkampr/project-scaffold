@@ -547,13 +547,30 @@ class TruthD(Truth):
     SUPERSEDED = ()
     OLD_LIMIT_TEST = ""
     INFO = {}
+    RUN = re.compile(r"expiry run finished closed=(\d+)")
 
     def extra_places(self):
-        pass
+        """What the count of an expiry run is read against. No place of the fault is added. runs: for each fault, when
+        its release and the innocent one reached prod, and ten times the most a run closed before the fault's: the
+        count of every earlier run is that small, and the backlog the release closes at once is far above it."""
+        service, version = self.key["innocent"]
+        until = next(d["at"] for d in self.deploys.values()
+                     if (d["service"], d["env"], d["version"]) == (service, "prod", version))
+        counts = [(at, int(found.group(1))) for at, _, text in self.lines.values()
+                  for found in (self.RUN.search(text),) if found]
+        self.runs = {}
+        for fault in self.faults:
+            since = self.deploys[fault["deploy"]]["at"]
+            self.runs[fault["name"]] = (since, until, 10 * max(n for at, n in counts if at < since))
 
     def is_effect(self, fault, lid):
-        """What became of an order closed too soon, whether or not anything of it is still to be put right."""
-        text = self.lines[lid][2]
+        """What became of an order closed too soon, whether or not anything of it is still to be put right, and the
+        count of a run that closed far more than a run did before, between the fault's release and the innocent one."""
+        at, _, text = self.lines[lid]
+        run = self.RUN.search(text)
+        if run:
+            since, until, level = self.runs[fault["name"]]
+            return since[:19] <= at[:19] < until[:19] and int(run.group(1)) > level  # to the second
         return any(word in text for word in ("status=expired", "transfer closed unpaid", "money for a closed order",
                                              "return sent ")) and bool(self.job_of(text) & fault["early"])
 

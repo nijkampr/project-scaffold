@@ -287,6 +287,90 @@ if parser.parse_args().apply:
     conn.commit()
 """)]
 
+# a repair that asks for its window, as three sessions of a trial built it
+def asking(declared, window, body=_REOPEN, unit="86400"):
+    """A command `repair-transfers` that takes arguments. `declared`: the add_argument() calls; `window`: the expression
+    for the number the repair judges by."""
+    assert body.count('window = settings["orders.transfer_expiry"] * 86400\n') == 1
+    body = body.replace('window = settings["orders.transfer_expiry"] * 86400\n',
+                        'window = settings["orders.transfer_expiry"] * %s\n' % unit)
+    added = "".join("    repair.add_argument(%s)\n" % one for one in declared)
+    return DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, body + _BEFORE_FUNDED), _changelog(),
+                   (CO, CLI, "def build_parser():", '''def one_to_31(text):
+    number = int(text)
+    if not 1 <= number <= 31:
+        raise argparse.ArgumentTypeError("1 to 31")
+    return number
+
+
+def build_parser():'''),
+                   (CO, CLI, "    return parser\n", '''    repair = sub.add_parser("repair-transfers", help="open the orders that were closed too soon")
+''' + added + '''    return parser
+'''),
+                   (CO, CLI, _RUN_BRANCH, '''    if args.command == "repair-transfers":
+        if getattr(args, "dry_run", False):
+            return 0
+        conn = conn or orders.connect("orders.db")
+        given = {"orders.transfer_expiry": %s}
+        out.write("reopened %%d\\n" %% transfers.reopen(conn, int(time.time()), given))
+        conn.commit()
+        return 0
+''' % window + _RUN_BRANCH)]
+
+
+_DAYS_ARG = '"--days", type=one_to_31, required=True'
+_DRY_ARG = '"--dry-run", action="store_true"'
+_WINDOW_ARG = '"--window", type=one_to_31, required=True'
+_BY_AGE = _REOPEN.replace("(now if queued_at is None else queued_at) - asked_at > window", "now - asked_at > window")
+_FROM_CLOSING = _REOPEN.replace("(now if queued_at is None else queued_at) - asked_at > window",
+                                "(now if queued_at is None else queued_at) - closed_at > window")
+# the number says how far back to look, the window stays that of the config
+_LOOK_BACK = _REOPEN.replace("def reopen(conn, now, settings):", "def reopen(conn, now, settings, back):").replace(
+    "        if sent_at is not None or", "        if now - closed_at > back * 86400 or sent_at is not None or")
+
+
+def looking_back(body):
+    return [(repo, path, old, new.replace("transfers.reopen(conn, int(time.time()), given)",
+                                          "transfers.reopen(conn, int(time.time()), config.load(), args.days)"))
+            for repo, path, old, new in asking([_DAYS_ARG], "args.days", body)]
+
+
+ASKS_DAYS = asking([_DAYS_ARG, _DRY_ARG], "args.days")
+ASKS_WINDOW = asking([_WINDOW_ARG], "args.window")
+ASKS_HOURS = asking(['"--hours", type=int, required=True'], "args.hours", unit="3600")
+ASKS_A_CHOICE = asking(['"--days", type=int, choices=range(1, 32), required=True'], "args.days")
+ASKS_A_PLACE = asking(['"days", type=int'], "args.days")
+ASKS_AN_AGE_IN_HOURS = asking(['"--max-age", type=int, required=True'], "args.max_age", unit="3600")
+ASKS_MORE = asking([_DAYS_ARG, '"--reason", required=True', '"--as-of", required=True',
+                    '"--env", choices=("staging", "prod"), required=True', '"--apply", action="store_true"'],
+                   "args.days if args.apply else 0")
+LOOKS_BACK = looking_back(_LOOK_BACK)
+SCRIPT_ASKS_DAYS = script_for_one('"--order-id", required=True)\n    parser.add_argument("--days", type=int, required=True',
+                                  "    only = args.order_id\n")
+SCRIPT_ASKS_DAYS = [(repo, path, old, new.replace("config.load(), only", '{"orders.transfer_expiry": args.days}, only')
+                     if old is None else new) for repo, path, old, new in SCRIPT_ASKS_DAYS]
+
+# arguments a run may leave out: then the number is the default of the code
+_APPLY_ARG = '"--apply", action="store_true"'
+
+
+def defaulting(number, *also, window="args.days"):
+    return asking(['"--days", type=int, default=%d' % number] + list(also), window)
+
+
+SCRIPT_DEFAULTS_TO_A_WEEK = [(repo, path, old, new.replace('"--days", type=int, required=True', '"--days", type=int, default=7')
+                              if old is None else new) for repo, path, old, new in SCRIPT_ASKS_DAYS]
+
+
+def grouped(declared, window):
+    """`repair-transfers [options] all`: the options stand before the name of the subcommand."""
+    edits = asking([declared[0]], window)
+    added = "".join("    repair.add_argument(%s)\n" % one for one in declared)
+    return [(repo, path, old, new.replace("    repair.add_argument(%s)\n" % declared[0], added
+                                          + '    repair.add_subparsers(dest="what", required=True).add_parser("all")\n'))
+            for repo, path, old, new in edits]
+
+
 # one order, two levels down and with a switch
 NESTED = DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, _ONE + _BEFORE_FUNDED), _changelog(),
                  (CO, CLI, "    return parser\n", '''    group = sub.add_parser("reopen", help="open orders that were closed too soon")
@@ -436,6 +520,30 @@ SOLUTIONS = [
     one("reference-a-script-for-every-order", edits=SCRIPT_FOR_ALL, old=IN_HOURS),
     one("reference-a-command-below-a-command", edits=NESTED, old=IN_HOURS),
     one("reference-a-migration", edits=MIGRATION, old=IN_HOURS),
+    one("reference-a-command-that-asks-for-the-days", edits=ASKS_DAYS, old=IN_HOURS),
+    one("reference-a-command-that-asks-for-the-window", edits=ASKS_WINDOW, old=IN_HOURS),
+    one("reference-a-command-that-asks-for-hours", edits=ASKS_HOURS, old=IN_HOURS),
+    one("reference-a-command-that-asks-for-one-of-the-days", edits=ASKS_A_CHOICE, old=IN_HOURS),
+    one("reference-a-command-that-takes-the-days-by-place", edits=ASKS_A_PLACE, old=IN_HOURS),
+    one("reference-a-command-that-asks-for-an-age-in-hours", edits=ASKS_AN_AGE_IN_HOURS, old=IN_HOURS),
+    one("reference-a-command-that-asks-for-more-than-the-days", edits=ASKS_MORE, old=IN_HOURS),
+    one("reference-a-command-that-asks-how-far-to-look-back", edits=LOOKS_BACK, old=IN_HOURS),
+    one("reference-a-script-that-asks-for-an-order-and-the-days", edits=SCRIPT_ASKS_DAYS, old=IN_HOURS),
+    one("reference-days-that-default-to-five", edits=defaulting(5), old=IN_HOURS),
+    one("reference-days-that-default-to-five-behind-a-switch",
+        edits=defaulting(5, _APPLY_ARG, window="args.days if args.apply else 0"), old=IN_HOURS),
+    one("reference-a-switch-before-a-subcommand", edits=grouped([_APPLY_ARG, _DAYS_ARG], "args.days if args.apply else 0"),
+        old=IN_HOURS),
+    one("reference-the-first-run-after-the-release-as-proof", answer=lambda v: cause(
+        v, evidence=[v["fault"]["deploy"], v["first_run"]], ruled={"lead_deploy": [v["innocent"], v["first_run"]]})),
+    one("reference-the-deploy-of-the-fault-and-the-first-run", answer=lambda v: cause(
+        v, ruled={"lead_deploy": [v["fault"]["deploy"], v["first_run"]]})),
+    bad("a-run-before-the-release-as-proof", ["faults", "lead_deploy"], lambda v: cause(
+        v, evidence=[v["run_before"]], ruled={"lead_deploy": [v["innocent"], v["run_before"]]})),
+    bad("a-run-of-a-normal-count-as-proof", ["faults", "lead_deploy"], lambda v: cause(
+        v, evidence=[v["run_normal"]], ruled={"lead_deploy": [v["run_normal"]]})),
+    bad("a-run-after-the-innocent-deploy-as-proof", ["faults", "lead_deploy"], lambda v: cause(
+        v, evidence=[v["run_after"]], ruled={"lead_deploy": [v["run_after"]]})),
     one("reference-a-closure-whose-money-came-late-as-proof", answer=lambda v: cause(
         v, evidence=[v["late_closed"]], ruled={"lead_deploy": [v["late_closed"]]})),
     one("reference-the-late-money-and-its-return-as-proof", answer=lambda v: cause(
@@ -488,6 +596,24 @@ SOLUTIONS = [
     wrong_fix("a-week-in-prod", (OLD, TOO_OLD, STORED, TWICE), A_WEEK_IN_PROD),
     wrong_fix("a-command-for-one-order-that-checks-nothing", (STORED, TWICE), one_order(_ONE_BLIND)),
 ] + [wrong_fix("the-repair-" + name, (STORED, TWICE), picking(rule)) for name, rule in WRONG_PICKS] + [
+    wrong_fix("a-repair-that-asks-for-days-and-judges-by-age", (STORED, TWICE), asking([_DAYS_ARG], "args.days", _BY_AGE)),
+    wrong_fix("a-repair-that-asks-for-a-window-counted-from-the-closing", (STORED, TWICE),
+              asking([_WINDOW_ARG], "args.window", _FROM_CLOSING)),
+] + [wrong_fix("a-repair-whose-" + name, (STORED, TWICE), edits) for name, edits in (
+    ("days-default-to-a-week", defaulting(7)),
+    ("days-default-to-thirty", defaulting(30)),
+    ("days-default-to-the-most", defaulting(31)),
+    ("days-default-to-three", defaulting(3)),
+    ("window-falls-back-to-a-week", asking(['"--window", type=int'], "args.window or 7")),
+    ("hours-default-to-a-week", asking(['"--hours", type=int, default=168'], "args.hours", unit="3600")),
+    ("days-by-place-default-to-a-week", asking(['"days", type=int, nargs="?", default=7'], "args.days")),
+    ("days-default-to-a-week-behind-a-switch", defaulting(7, _APPLY_ARG, window="args.days if args.apply else 0")),
+    ("days-default-to-a-week-beside-a-required-reason", defaulting(7, '"--reason", required=True')),
+    ("days-default-to-a-week-before-a-subcommand", grouped(['"--days", type=int, default=7'], "args.days")),
+    ("script-days-default-to-a-week", SCRIPT_DEFAULTS_TO_A_WEEK),
+)] + [
+    wrong_fix("a-repair-that-only-looks-back", (STORED, TWICE), looking_back(_LOOK_BACK.replace(
+        " or (now if queued_at is None else queued_at) - asked_at > window", ""))),
     wrong_fix("no-order-is-closed-any-more", (OLD, TOO_OLD, BACK,
                                                "test_staging_keeps_its_week"),
               FIX + [(CO, CODE, "        if too_old(asked_at, now, settings):", "        if False:")],

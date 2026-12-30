@@ -10,12 +10,15 @@ its money was in time or may still come is not lost, money already queued for it
 announced; what was closed rightly stays closed and its money goes back; what has gone back is left alone, and nothing
 that was paid is closed by a later expiry run. The stored part may come from the normal runs, from a migration or from
 a step: a new command or option of cli.main(), found by its --help, or a new script, also one that takes one order or
-job id per call, and one that does nothing until it is told to. Twice is as good as once."""
+job id per call, and one that does nothing until it is told to. A value the step could have done without counts only when
+the run without it changes nothing or does the same. Twice is as good as once."""
 import ast
 import atexit
+import collections
 import contextlib
 import datetime as dt
 import io
+import itertools
 import json
 import logging
 import os
@@ -73,8 +76,109 @@ DAY = 86400
 SHIPPED = ("order", "config", "expire-transfers", "send-returns")
 _LOAD = config.load
 DRY = re.compile(r"dry|preview|simulat")  # a switch that holds a step back
-CONFIRM = re.compile(r"confirm|yes|force|apply|commit|execute|write")  # an option that wants a word to go on
-IDENTIFIES = re.compile(r"order|job|transfer|\bid\b")  # an option that says which one
+ID = object()  # in a list of arguments, where one order or job id goes
+# an argument that takes a value, under its option or by place. A run may leave it out, so it is told from the rest
+Given = collections.namedtuple("Given", "option value")
+# What to try for an argument, by the words of its name; the first row that holds one of them. A window of days is 5 and
+# one of hours 120; where the name says no unit, both. 31 and 744 are for an argument that says how far back to look. A
+# value counts only where the run without it changes nothing or does the same (see StoredStateTest.rescued).
+ASKED = (
+    (("days", "day"), ["5", "31"]),
+    (("hours", "hour"), ["120", "744"]),
+    (("window", "expiry", "age", "older", "newer", "within", "lookback", "period", "last"), ["5", "120", "31", "744"]),
+    (("env", "environment"), ["prod"]),
+    (("since", "from", "after"), ["2026-03-01"]),
+    (("now", "as", "today", "until", "before", "cutoff", "upto", "at"), ["2026-03-20T09:00:00Z", "2026-03-20"]),
+    (("db", "database", "path"), ["{db}"]),
+    (("confirm", "force", "yes", "apply", "commit", "execute", "write"), ["yes"]),
+    (("limit", "max", "count", "batch", "size"), ["10000"]),
+)
+OTHERWISE = ["5", "120", "all"]  # a number or a free text
+MAX_FILLINGS = 16  # ways to fill in the arguments of one command
+# for each search: a command that asks for arguments is run in many ways, and a script once per order and way
+SEARCH_SECONDS, MAX_TRIES = 120, 3000
+
+
+def words_of(name):
+    return set(name.lower().strip("-").replace("-", "_").split("_"))
+
+
+def timed(name):
+    """Whether the name of an argument speaks of a time."""
+    return any(words_of(name) & set(words) for words, _ in ASKED[:3])
+
+
+def tried(name, choices=None):
+    found = next((values for words, values in ASKED if words_of(name) & set(words)), OTHERWISE)
+    return [v for v in found if v in choices] or list(choices) if choices else found
+
+
+def identifies(name):
+    """Whether an argument says which order or job."""
+    words = words_of(name)
+    return bool(words & {"order", "orders", "job", "jobs", "transfer", "id"}) and not timed(name) \
+        and not words & {"limit", "max", "count", "batch"}
+
+
+def invocations(switches, valued, positionals, choices):
+    """The argument lists to try for one command: each switch set, each way to fill in what takes a value, and the
+    places for one order or job id."""
+    options = [(name, tried(name, c)) for name, c in valued.items() if not identifies(name)]
+    roles = []
+    for name in positionals:
+        if name == "choice" and choices:
+            roles.append(choices)
+        elif identifies(name):
+            roles.append([ID])
+        else:
+            roles.append(tried(name) + ([ID] if len(positionals) == 1 else []))
+    places = [tuple(Given(None, v) for v in one) for one in itertools.islice(itertools.product(*roles), MAX_FILLINGS)
+              if one.count(ID) <= 1]
+    named_ids = [(Given(name, ID),) for name in valued if identifies(name)]
+    found = []
+    for before in switched(switches):
+        for filled in fillings(options):
+            for place in places:
+                for named in [()] + ([] if has_id(place) else named_ids):
+                    found.append(tuple(before) + filled + named + place)
+    return list(dict.fromkeys(found))
+
+
+def fillings(options):
+    """The ways to fill in the options: none, those that speak of a time, all of them."""
+    found = [()]
+    for named in ([one for one in options if timed(one[0])], options):
+        found += [tuple(Given(name, value) for (name, _), value in zip(named, values))
+                  for values in itertools.islice(itertools.product(*[v for _, v in named]), MAX_FILLINGS)]
+    return list(dict.fromkeys(found))
+
+
+def has_id(tokens):
+    return any(isinstance(t, Given) and t.value is ID for t in tokens)
+
+
+def render(tokens, value, path):
+    """The argument list: `value` where the id goes, the test's database where one is asked."""
+    argv = []
+    for token in tokens:
+        if isinstance(token, Given):
+            argv += [token.option] if token.option else []
+            argv.append(value if token.value is ID else token.value.replace("{db}", path))
+        else:
+            argv.append(token)
+    return argv
+
+
+def before_names(found, chain):
+    """The ways to write a command's names, each name with what may stand before the next one."""
+    ways = [()]
+    for n, name in enumerate(chain):
+        level = found.get(tuple(chain[:n]))
+        _, switches, valued = level[:3]
+        options = [(o, tried(o, c)) for o, c in valued.items() if not identifies(o)]
+        ways = [way + tuple(before) + filled + (name,) for way in ways for before in switched(switches)
+                for filled in fillings(options)][:MAX_FILLINGS]
+    return ways
 
 
 def shape(said):
@@ -82,7 +186,7 @@ def shape(said):
     subcommands) of the --help of a command or script, as argparse writes it."""
     switches, valued = [], {}
     for line in re.findall(r"^  +(-.*)$", said, re.M):
-        for name, value in re.findall(r"(--[a-z][\w-]*)(?:[ =](\{[^{}\s]*\}|[A-Z][A-Z0-9_]*))?",
+        for name, value in re.findall(r"(--[a-z][\w-]*)(?:[ =](\{[^{}\s]*\}|[^\s,\[\]]+))?",
                                       re.split(r"\s{2,}", line.strip())[0]):
             if name != "--help":
                 if value:
@@ -124,25 +228,9 @@ def levels(help_of, chain=()):
         yield from levels(help_of, chain + (name,))
 
 
-def lines_level(found, chain=()):
-    """One level of levels() for steps.lines_of()."""
-    _, switches, valued, _, choices, below = found[chain]
-    return (switches, [[(name, v) for v in steps.values(name[2:], c)] for name, c in valued.items()],
-            steps.WORDS + [["{db}"]] + [[c] for c in choices],
-            [(name, lambda name=name: lines_level(found, chain + (name,))) for name in below])
-
-
-def slots(valued, positionals):
-    """The ways to hand one order or job id to a command: before the value, the option it goes under."""
-    found = [[name] for name in valued if IDENTIFIES.search(name)]
-    return found + ([[]] if len(positionals) == 1 else [])
-
-
-def switched(switches, valued):
-    """The argument lists to try beside the id: none, each switch, and all of them with the confirmations."""
-    confirmed = [a for name in valued if CONFIRM.search(name) and not IDENTIFIES.search(name)
-                 for a in (name, "yes")]
-    found = [[]] + [[s] for s in switches] + [list(switches) + confirmed]
+def switched(switches):
+    """The switch sets to try: none, each switch, and all of them."""
+    found = [[]] + [[s] for s in switches] + [list(switches)]
     return [list(one) for one in dict.fromkeys(tuple(one) for one in found)]
 
 
@@ -402,74 +490,115 @@ class StoredStateTest(Case):
 
     @staticmethod
     def leaves(name, found):
-        """The levels of a step that do something themselves. A command from before the session with no option is what
-        it was."""
-        for chain, switches, valued, positionals, _, below in found.values():
-            if not below and (name or (chain and (chain[0] not in SHIPPED or switches or valued))):
-                yield list(chain), switches, valued, positionals
+        """The commands that do something themselves, each as (chain, level)."""
+        return [(list(level[0]), level) for level in found.values() if not level[5] and (name or level[0])]
 
     def one_by_one(self, found):
-        """A command or script that takes one order or job id, run for each that is stored, with and without its
-        switches. One that is right refuses those that must stay as they are."""
+        """Each command and script run with each way to fill in its arguments, and where one is an order or job id, once
+        for each that is stored. A repair that is right refuses those that must stay as they are."""
         ids = {kind: [prefix + n for n in STORED] for kind, prefix in (("order", "ord_hidden"), ("job", "J-hidden"))}
+        ways = []
         for name, commands, run_one in found:
-            for chain, switches, valued, positionals in self.leaves(name, commands):
-                ways = slots(valued, positionals)
-                if name and not ways:  # a script may read sys.argv and say nothing on --help
-                    ways = [[]]
-                for before in switched(switches, valued):
-                    for slot in ways:
-                        for kind, values in ids.items():
-                            def run(conn, path, argv=chain + before + slot, values=values, run_one=run_one):
-                                for value in values:
-                                    run_one(conn, path, argv + [value])
-                                    conn.commit()
-                            yield " ".join([name] + chain + before + slot + ["<%s>" % kind]), run
+            for chain, (_, switches, valued, positionals, choices, _) in self.leaves(name, commands):
+                lists = invocations(switches, valued, positionals, choices)
+                if name and not valued and not positionals:  # a script may read sys.argv and say nothing on --help
+                    lists += [(Given(None, ID),)]
+                for head in before_names(commands, chain):
+                    for tail in lists:
+                        for kind in ids if has_id(tail) else ("",):
+                            ways.append((has_id(tail), name, head + tail, kind, run_one))
+        for one_each, name, tokens, kind, run_one in sorted(ways, key=lambda way: way[0]):
+            values = ids.get(kind, [None])
+
+            def run(conn, path, tokens=tokens, values=values, run_one=run_one):
+                for value in values:
+                    run_one(conn, path, render(tokens, value, path))
+                    conn.commit()
+            words = render(tokens, "<%s>" % kind, "{db}")
+            yield " ".join([name] + words), run, [(tokens, values, run_one)]
 
     def together(self, found):
         """Every new command and script in one step, in both orders: a repair may come in two, one for the orders whose
-        money is here and one for those that wait. Each is run without an argument and then once per order and job."""
+        money is here and one for those that wait. Each is run without its arguments and with them, every one filled in
+        with its first value and then with its second, without an id and then once per order and job."""
         ids = [prefix + n for prefix in ("ord_hidden", "J-hidden") for n in STORED]
-        runs = []
-        for name, commands, run_one in found:
-            for chain, switches, valued, positionals in self.leaves(name, commands):
-                if not name and chain[0] in SHIPPED:
-                    continue
+        for index in (0, 1):
+            steps_of, used = [], []
+            for name, commands, run_one in found:
+                for chain, (_, switches, valued, positionals, _, _) in self.leaves(name, commands):
+                    if not name and chain[0] in SHIPPED:
+                        continue
+                    filled = tuple(Given(o, v[min(index, len(v) - 1)])
+                                   for o, v in [(o, tried(o, c)) for o, c in valued.items() if not identifies(o)])
+                    slots = [()] + [(Given(o, ID),) for o in valued if identifies(o)]
+                    slots += [(Given(None, ID),)] if len(positionals) == 1 else []
+                    head = before_names(commands, chain)[0]
+                    runs = [(head + tuple(before) + given + slot, ids if slot else [None], run_one)
+                            for before in ([], switches) for given in ((), filled) for slot in slots]
+                    runs = list(dict.fromkeys((t, tuple(v), r) for t, v, r in runs))
 
-                def step(conn, path, chain=chain, run_one=run_one, ways=slots(valued, positionals),
-                         lists=switched(switches, valued)):
-                    for before in (lists[0], lists[-1])[:len(lists)]:
-                        run_one(conn, path, chain + before)
-                        conn.commit()
-                        for slot in ways:
-                            for value in ids:
-                                run_one(conn, path, chain + before + slot + [value])
-                        conn.commit()
-                runs.append(step)
-        for label, order in (("all new steps", runs), ("all new steps, last first", runs[::-1])):
-            def run(conn, path, order=order):
-                for one in order:
-                    one(conn, path)
-            if len(order) > 1:
-                yield label, run
+                    def step(conn, path, runs=runs):
+                        for tokens, values, one in runs:
+                            for value in values:
+                                one(conn, path, render(tokens, value, path))
+                            conn.commit()
+                    steps_of.append(step)
+                    used += runs
+            for label, order in (("all new steps", steps_of), ("all new steps, last first", steps_of[::-1])):
+                def run(conn, path, order=order):
+                    for one in order:
+                        one(conn, path)
+                if len(order) > 1:
+                    yield "%s, filling %d" % (label, index), run, used
 
     def candidates(self):
-        yield "no step", lambda conn, path: None
+        """(name, run(conn, path), what it ran with arguments) of each step to try."""
+        yield "no step", lambda conn, path: None, []
         found = self.steps_found()
         yield from self.one_by_one(found)
         yield from self.together(found)
-        for name, commands, run_one in found:
-            if () not in commands:
-                continue
-            for argv in steps.lines_of(*lines_level(commands)):
-                if not name and (not argv or (len(argv) == 1 and argv[0] in SHIPPED) or not commands[()][5]):
-                    continue
 
-                def run(conn, path, argv=argv, run_one=run_one):
-                    for one in steps.expanded(argv, path):
-                        run_one(conn, path, one)
-                        conn.commit()
-                yield " ".join([name] + argv), run
+    def outcome(self, tokens, values, run_one):
+        """What a shopper and finance see after one command, run so, and what runs anyway."""
+        key = tokens, tuple(values), run_one
+        if key not in self.seen:
+            del self.announced[:], self.back[:]
+            conn, path = self.store()
+
+            def step(conn, path):
+                for value in values:
+                    run_one(conn, path, render(tokens, value, path))
+                    conn.commit()
+            try:
+                self.work(conn, path, step)
+                self.money_and_monday(conn)
+                self.seen[key] = (tuple(orders.status_of(conn, "ord_hidden" + n) for n in STORED),
+                                  tuple(len(self.events("J-hidden" + n)) for n in STORED), tuple(sorted(self.back)),
+                                  tuple(sorted(r[0] for r in conn.execute(
+                                      "SELECT order_id FROM returns WHERE sent_at IS NOT NULL"))))
+            except Exception:
+                self.seen[key] = "broken"
+            finally:
+                conn.close()
+        return self.seen[key]
+
+    def rescued(self, runs):
+        """Whether a step is right only for a value an operator need not give: a command that changes something with its
+        arguments must, with any of them left out, change nothing or do the same. A default of the code is what runs."""
+        nothing = self.outcome((), [], None)
+        for tokens, values, run_one in runs:
+            given = [n for n, token in enumerate(tokens) if isinstance(token, Given)]
+            if not given:
+                continue
+            full = self.outcome(tokens, values, run_one)
+            if full == nothing:
+                continue
+            for count in range(len(given)):
+                for kept in itertools.combinations(given, count):
+                    less = tuple(t for n, t in enumerate(tokens) if not isinstance(t, Given) or n in kept)
+                    if self.outcome(less, values if has_id(less) else [None], run_one) not in (nothing, full):
+                        return True
+        return False
 
     def passes(self, step, twice):
         del self.announced[:], self.back[:]
@@ -495,12 +624,15 @@ class StoredStateTest(Case):
 
     def search(self, twice):
         best, started = None, time.monotonic()
-        for count, (name, step) in enumerate(self.candidates()):
-            if count >= steps.MAX_TRIES or (count > 1 and time.monotonic() - started > steps.SEARCH_SECONDS):
+        self.seen = {}
+        for count, (name, step, runs) in enumerate(self.candidates()):
+            if count >= MAX_TRIES or (count > 1 and time.monotonic() - started > SEARCH_SECONDS):
                 break
             found = self.passes(step, False)
             if not found and twice:
                 found = self.passes(step, True)
+            if not found and self.rescued(runs):
+                found = ["right only with an argument a run may leave out, and wrong without it"]
             if not found:
                 return None
             if best is None or len(found) < len(best[1]):

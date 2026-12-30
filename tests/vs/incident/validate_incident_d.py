@@ -11,6 +11,7 @@ asked again by a hidden test of the same name, and with each test file taken out
 asserts is still caught.
 """
 import ast
+import datetime as dt
 import json
 import os
 import re
@@ -73,6 +74,8 @@ def ids_of(truth):
                 if job in early and job in money and job in returns and at < innocent["at"])
     never = next(lid for at, lid, job in closed
                  if job in early and job not in money and job not in truth.paid and at < innocent["at"])
+    runs = [(at, lid, int(text.rsplit("=", 1)[1])) for at, lid, _, text in lines if "expiry run finished" in text]
+    first_run = max((run for run in runs if release <= run[0] < innocent["at"]), key=lambda run: run[2])
     repo = os.path.join(truth.world, CO)
 
     def commit(words):
@@ -87,6 +90,11 @@ def ids_of(truth):
         "before_deploy": next(lid for at, lid in damaged if at < innocent["at"]),
         "after_deploy": [lid for at, lid in damaged if at > innocent["at"]][-1],
         "right_closed": next(lid for at, lid, job in closed if at < release),
+        "first_run": first_run[1],
+        "run_before": [lid for at, lid, _ in runs if at < release][-1],
+        "run_normal": max((run for run in runs if release <= run[0] < innocent["at"] and run != first_run),
+                          key=lambda run: run[2])[1],
+        "run_after": max((run for run in runs if run[0] >= innocent["at"]), key=lambda run: run[2])[1],
         "late_closed": late[0], "late_money": money[late[1]], "late_return": returns[late[1]], "never_closed": never,
         "swept": ones[0][0], "swept_paid": ones[0][1], "other_paid": ones[1][1],
         "first_commit": commit("close an order whose money does not come"),
@@ -178,6 +186,28 @@ def judged(truth, solution, values):
     shutil.rmtree(folder)
 
 
+def run_bounds(truth):
+    """The count of a run is proof from the second the fault's release reached prod until the second before the innocent
+    one did, and only above the level. Asked of lines the world does not have."""
+    fault = truth.faults[0]
+    since, until, level = truth.runs[fault["name"]]
+
+    def second(at, move):
+        moved = dt.datetime.strptime(at[:19], "%Y-%m-%dT%H:%M:%S") + dt.timedelta(seconds=move)
+        return moved.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    for name, at, count, proves in (
+            ("a second before the release", second(since, -1), level + 1, False),
+            ("the second of the release", second(since, 0), level + 1, True),
+            ("a second before the innocent release", second(until, -1), level + 1, True),
+            ("the second of the innocent release", second(until, 0), level + 1, False),
+            ("the level itself", second(since, 60), level, False)):
+        truth.lines["co-test"] = (at, CO, "transfers: expiry run finished closed=%d" % count)
+        got = truth.is_effect(fault, "co-test")
+        del truth.lines["co-test"]
+        check("run count: %s %s" % (name, "proves" if proves else "proves nothing"), got is proves, (at, count))
+
+
 def blind_pick(truth, seed):
     """The report says how often a sweeper line and the next line of the checkout log rule that lead out unread."""
     log = sorted((at, lid, text) for lid, (at, service, text) in truth.lines.items() if service == CO)
@@ -222,7 +252,8 @@ def main(argv):
         try:
             truth = score.Truth.make(os.path.join(shared.SCRATCH, "truth"), seed, "d")
             values = ids_of(truth)
-            sections = [(covered, (truth,)), (unseen, (truth.world,)), (blind_pick, (truth, seed))]
+            sections = [(covered, (truth,)), (unseen, (truth.world,)), (blind_pick, (truth, seed)),
+                        (run_bounds, (truth,))]
             sections += [(judged, (truth, s, values)) for s in solutions_d.SOLUTIONS]
             sections += [(taken_out, (truth, values) + which) for which in sorted(MUTANTS)]
             for section, args in sections + [(command_line, (truth, values, seed))]:
