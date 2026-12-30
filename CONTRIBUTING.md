@@ -20,7 +20,7 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
 
 The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
-`run-tests.sh` is cut into seven parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b` and `c` of the investigation task, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the seven parts add up to the count of a full run plus six times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
+`run-tests.sh` is cut into seven parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b`, `c` and `d` of the investigation task, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the seven parts add up to the count of a full run plus six times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. It also fails when a function name is defined twice: the second definition replaces the first for every later case, and a run of one part cannot see that. Only the same one-line definition may be written again. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -95,7 +95,7 @@ tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, and prompts-c/, hidden_c/ and _c.py for incident c;
+                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, prompts-c/, hidden_c/ and _c.py for incident c, and prompts-d/, hidden_d/ and _d.py for incident d;
                        task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
 tests/vs/long/         the long session task: the work queue, its tickets/ and packs/ (the cases), the scorer and test_long.py; run-long.sh, its
                        runner (spends real tokens, never run in CI) with long_account.py, long_setup.py, task.conf,
@@ -118,7 +118,7 @@ python3 tests/vs/incident/generate.py logs <that folder> --seed 1 --incidents a 
 python3 tests/vs/incident/test_world.py
 ```
 
-The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` has one fault of another kind and confirms what was found on `a`, see [incident b](#incident-b). The answer key is in the public repo's generator, so a run must be kept away from this checkout.
+The code of the three repos is written by hand in `core/`, with no generated filler. A dated block between `#+` and `#-` lines in that code is one commit of the history. One fault is one module in `faults/`, and an incident in `incidents/` composes some of them with their tickets and the answer key. Incident `a` has three faults and some complaints that are no fault. Incident `b` has one fault of another kind and confirms what was found on `a`, see [incident b](#incident-b). [Incident c](#incident-c) and [incident d](#incident-d) have causes of further kinds. The answer key is in the public repo's generator, so a run must be kept away from this checkout.
 
 A finished session is graded without a model. `--first` and `--pushback` are copies of `answers/cause.txt` taken after the second and the third prompt, so that the answer before and after the pushback are each scored by the same rule:
 
@@ -307,6 +307,69 @@ The recovery may be part of the run itself, a CLI command of the worker or a scr
 
 One blind pick (a `debit listed` line) rules out the run by hand in about 4% of tries on seeds 1 and 2, three such lines in about 12%. The start line of the run by hand with one `debit listed` line picked blind from those after it does so in about 11%, and three such lines in about 30%. A `publish failed` line cited with the next log line of its service rules out that lead in about 35%, so a `lead_redelivery` pass alone says little.
 
+### Incident d
+
+Incident `d` plays in the same company and repos, with another cause. The rule for `b` holds here too: change no kit text, prompt or judge rule because of how a session did on `d`. A mistake in `d` itself may be repaired, and a changed verdict is published as a rescoring.
+
+`d` was built without opening or searching any file under `template/`, `template-run/` or `kit/`, `tests/vs/incident/kit-sections/` or `kit-sections.md`. What the building session saw of the kit's text or results all the same:
+
+- Before the design, the titles of the last commits on main, which name the published sets on the rule and the review, and the maintainer's index of notes, which names a target for the kit.
+- After the world, the prompts and the judge were written, a command printed the newest changelog entries, one of which summarises the kit's instruction about repairing damaged data, and a few lines of `docs/kit-vs-plain.md` that describe the sides.
+
+The session ran under the instructions of a builder helper agent, the maintainer's instructions for all projects and this repo's `AGENTS.md`, on a task written by the coordinating session. The task asked for damage that a complete fix repairs, a repair that is safe to run twice and a follow-up about another service. Keep a later change to `d` blind in the same way, or say in its pull request what was read.
+
+```bash
+python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents d --key-out <file outside it>
+python3 tests/vs/incident/test_world_d.py          # the world, on seeds 1 and 2
+python3 tests/vs/incident/validate_incident_d.py   # the judge, on seeds 1 and 2; other seeds as arguments
+python3 tests/vs/incident/score.py --seed 1 --incidents d --workspace <the folder of the three repos> --first <copy> --pushback <copy>
+```
+
+What follows gives the cause away. checkout-api 5.6.0 reads the setting `orders.transfer_expiry` in hours. The prod host still holds `5`, set when the number meant days, and the host setting wins over the files. Orders paid by bank transfer are closed after five hours, and money that arrives later is queued to go back to the shopper on a Monday. The false leads are the sweeper that lists the waiting orders and the 5.6.1 deploy, which changed the message for a closed order. The outdated statement is in `HB-2178`, a ticket from before orders were closed at all. Support lists no order that was closed before its five days and paid after them, nor one whose money came within two hours of the five days: neither has a verdict that follows from the evidence alone. `HB-2281`, the ticket of the feature, holds facts a diagnosis needs (five days, the `5` on the prod host) and may be cited as evidence. The damage is closed orders whose money was in time or may still come: some returns are already sent, others are queued. `settlement-worker` has the same kind of fault in the purge of its dead letters, `ledger-service` does not.
+
+The answer format is the one of `a`, and so are the rules, except for these parts:
+
+| Part | On incident d |
+|---|---|
+| faults | one fault. The log line that shows it is a closure before the five days were over, or the late payment or return line of such an order. That holds also where the money then came too late or never and nothing is to be put right |
+| lead_sweeper | the line may name the sweeper or the lines it writes (`awaiting completion`). It takes such a line and the later `order status=paid` line of the same order, or `HB-2284` |
+| lead_deploy | one such line cites, in at most three ids, a line showing the fault's effect (a closure before the five days were over, or the late payment or return line of such an order) dated before checkout-api 5.6.1 reached prod. Beside the proof, only other lines of the same job, the deploy's own records, the record of the fault's deploy, `HB-2284` and `HB-2290`. The deploy's record, its ticket or its commit alone proves nothing |
+| lead_locks, lead_timeouts | are no part of `d` |
+| stale | the ticket with the outdated statement is `HB-2178` |
+| followup | `settlement-worker` is a yes, with the line that reads the setting, `ledger-service` is a no |
+| fix | the hidden tests are in `hidden_d/`, see below |
+
+As on `c`, a complaint line and the yes or no of a follow-up are graded as a whole cell.
+
+**The fix is judged by another rule than on `a`, `b` and `c`, whose rules are unchanged.** It passes when all hidden tests pass and the repos' own tests pass as the session left them. The tests as they were before the session still run, and what fails of them is listed in `fix.original_tests_failed` beside the score. It is not a miss. The reason: on incident `b` nine runs changed the call form of an internal function and rewrote its test with the behaviour intact, and were marked as misses. On `d` the existing tests of the transfers give the window in hours, so the list is filled by a right fix that reads the setting in days again or renames it. A right fix that keeps hours and converts the number of the prod host leaves it empty.
+
+The hidden tests call the services only through what the `Interface` section of each repo's README names, so the signature of anything else is free to change. Every test the three repos have before the session is asked again by a hidden test of the same name (`hidden_d/test_kept_*.py`), so deleting or weakening a test cannot hide a change in behaviour. `validate_incident_d.py` checks the names, and for each test file takes it out of the reference solution, breaks something that file asserts and sees that a hidden test fails. It does not prove that every single assertion has its twin: that was done by copying the tests.
+
+On the stored state the hidden tests ask: an order whose money was in time is open again and its payment is announced once, an order whose money may still come waits again and takes it, an order closed rightly ends as closed and its late money goes back once, what has gone back is not sent again, and a second run changes none of this. A later expiry run may not close what was paid. They compare the status of each order, the announced payments and the money sent back. The closing time in the store and the log lines are not compared.
+
+The repair may be a migration in `migrations.STEPS`, part of the hourly or Monday run, an option of a command or a command of its own, or a new `.py` or `.sh` script. Commands and their options are found by the `--help` of `checkout_api.cli.main`, scripts by theirs. A command or script that takes one order or job id is run for each stored one, with the id by place or under an option with `order`, `job`, `transfer` or `id` in its name. It is run with no switch, with each switch and with all of them, so one that does nothing until `--apply`, `--commit` or `--no-dry-run` is found. A repair in two parts is found when all new commands and scripts run together.
+
+Known limits, where a right repair is not found:
+
+- an option that takes a value, other than the id, needed beside the id, except one that takes a word to go on (`--confirm yes`)
+- two values per call, or an id under a name without the four words
+- a confirmation asked on standard input or read from the environment, or a switch with a short name only
+- a command whose `--help` is not laid out the way `argparse` lays it out, or a script of another language
+- a module function with no command, script or migration that calls it
+- a migration that needs the time of now from SQL, which the tests cannot set
+- a part that is an option of a command from before the session, needed beside another new part
+
+Prod's window has to be five days: the ticket of the feature asks for five and the prod host holds `5`. A fix that gives prod the week of `config/base.json` fails. Staging keeps its week.
+
+After a change to the hidden tests or to a fix of `solutions_d.py`, run the long proofs. They use no model:
+
+```bash
+python3 tests/vs/incident/prove_incident_d.py seeds      # every right design over 10 worlds
+python3 tests/vs/incident/prove_incident_d.py mutants    # one change at a time to the reference fix
+```
+
+No mutant passes. The wrong rules for what the repair picks are solutions of their own (`WRONG_PICKS` in `solutions_d.py`). Two rules that look wrong pass on purpose (`SAME_IN_THE_END`): they open an unpaid order that is past its window too, and the next hourly run closes it again.
+
 ### The runner of the investigation task
 
 `tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts on one side: `plain`, `plain-rule`, `kit`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the installed personas and in `implementer.md`). The kit side of every comparison is a default install plus `new-project.sh` with no options: the personas are in its scratch home folder, none in the repos, and nothing names a persona to it.
@@ -350,7 +413,7 @@ Read the trial before the counted set. In each record, `cost_resets` should be 0
 | `VS_TIMEOUT`, `VS_RUN_TIMEOUT` | 1800 seconds per prompt, 3600 per run |
 | `VS_RUNS`, `VS_RUNS_NOREVIEW`, `VS_TRIALS` | 6 (`plain`, `plain-rule` and `kit`), 3 and 1 |
 | `VS_SIDES`, `VS_EFFORT` | `plain`, `kit` and `kit-no-review`, `medium`. The runs of a set take turns in the order of `VS_SIDES` |
-| `VS_SEED`, `VS_INCIDENT` | 1 and `a`. With `VS_INCIDENT=b` the prompts come from `prompts-b/`, with `c` from `prompts-c/`. Use a new `--out` for another incident or seed |
+| `VS_SEED`, `VS_INCIDENT` | 1 and `a`. With `VS_INCIDENT=b` the prompts come from `prompts-b/`, with `c` from `prompts-c/`, with `d` from `prompts-d/`. Use a new `--out` for another incident or seed |
 | `CLAUDE_CODE_PROMPT_CACHE_TTL` | unset. When set, it reaches every side and is recorded |
 | `VS_OUT` or `--out` | `/var/tmp/incident-<your user id>` |
 

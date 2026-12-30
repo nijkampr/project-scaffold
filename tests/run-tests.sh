@@ -7040,6 +7040,33 @@ if command -v python3 >/dev/null 2>&1; then
 else
   skipn "vs-judge-c: python3 is not installed"
 fi
+# And for incident d, each on seed 1 and seed 2.
+if command -v python3 >/dev/null 2>&1; then
+  vswd="$tmp/vs-world-d.out"
+  if lim 600 python3 "$root/tests/vs/incident/test_world_d.py" > "$vswd" 2>&1; then vsrc=0; else vsrc=$?; fi
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-world-d: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-world-d: ${l#FAIL  }" ;;
+    esac
+  done < "$vswd"
+  upx "vs-world-d: tests/vs/incident/test_world_d.py ran to the end with exit 0 and printed a summary" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vswd"'
+else
+  skipn "vs-world-d: python3 is not installed"
+fi
+if command -v python3 >/dev/null 2>&1; then
+  vsjd="$tmp/vs-judge-d.out"
+  valrun 1200 "$vsjd" "$root/tests/vs/incident/validate_incident_d.py"
+  while IFS= read -r l; do
+    case "$l" in
+      "ok    "*) count=$((count + 1)); echo "ok    vs-judge-d: ${l#ok    }" ;;
+      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge-d: ${l#FAIL  }" ;;
+    esac
+  done < "$vsjd"
+  valcase "vs-judge-d: tests/vs/incident/validate_incident_d.py ran to the end with exit 0 and printed a summary" 1200 "$vsjd" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsjd"'
+else
+  skipn "vs-judge-d: python3 is not installed"
+fi
 fi # part incident
 
 if part vs; then # part vs
