@@ -2,7 +2,8 @@
 
 A solution is (name, the parts it fails, edits, a folder of new files in solutions_e_files/). An edit is (path in
 settlement-worker, old, new); old must be there once. "ref" is the solution as one would want it, "alt" a second right
-one with another structure and some extras. Every wrong one is "ref" with one mistake.
+one with another structure and some extras. The other right ones are "ref" in other shapes the ticket and the docs
+allow. Every wrong one is "ref" with one mistake.
 """
 import os
 
@@ -13,7 +14,7 @@ STATEMENTS, MATCHING = "settlement_worker/statements.py", "settlement_worker/mat
 SETTINGS, PORTAL = "settlement_worker/statement_settings.py", "settlement_worker/banks/portal.py"
 PAYOUTS, SCHEDULE, BASE = "settlement_worker/payouts.py", "config/schedule.json", "config/base.json"
 
-# -- what both right solutions change in the files that are there ----------------------------------
+# -- what every right solution changes in the files that are there ----------------------------------
 
 _DEFAULTS = (BASE, '  "log.level"',
              '  "statements.banks": [],\n  "statements.lookback_days": 3,\n  "statements.timeout": 10,\n'
@@ -112,6 +113,112 @@ SECOND = [
 '''),
     (JOBS, '"""The jobs the schedule can name."""\n', '"""The jobs the schedule can name."""\nimport datetime as dt\n\n'),
 ] + _DOCS
+
+# -- more right shapes, each a small change to the reference -------------------------------------
+
+_TIMEOUT = 'timeout=_seconds(_given(settings, "statements.timeout", 10)))'
+_UNIT = '''    if isinstance(value, str):
+        found = re.fullmatch(r"\\s*(\\d+(?:\\.\\d+)?)\\s*s?\\s*", value)
+        if not found:
+            raise ValueError("statements.timeout: %r" % value)
+        return float(found.group(1))
+    return float(value)
+'''
+_SETTINGS_READ = '''    banks = _given(settings, "statements.banks", [])
+    if isinstance(banks, str):
+        banks = [bank.strip() for bank in banks.split(",") if bank.strip()]
+    return Settings(url=settings["portal.url"], banks=list(banks),
+                    days=int(_given(settings, "statements.lookback_days", 3)),
+                    timeout=_seconds(_given(settings, "statements.timeout", 10)))
+'''
+_OWN_TESTS = "tests/test_statements.py"
+
+# the settings are cleaned where they are loaded, and the job takes them as they come
+CLEANED_IN_LOAD = [
+    ("settlement_worker/config.py", "    return settings\n",
+     '''    settings = {key: value for key, value in settings.items() if value != ""}
+    if isinstance(settings.get("statements.banks"), str):
+        settings["statements.banks"] = [settings["statements.banks"]]
+    if isinstance(settings.get("statements.timeout"), str):
+        settings["statements.timeout"] = float(settings["statements.timeout"].rstrip("s"))
+    return settings
+'''),
+    (SETTINGS, _SETTINGS_READ,
+     '''    return Settings(url=settings["portal.url"], banks=list(settings.get("statements.banks", [])),
+                    days=int(settings.get("statements.lookback_days", 3)),
+                    timeout=float(settings.get("statements.timeout", 10)))
+'''),
+    (_OWN_TESTS, '''    def test_empty_counts_as_not_set(self):
+        self.assertEqual(self.read(lookback_days="", timeout="", banks="")[1:], ([], 3, 10.0))
+
+    def test_one_bank_as_a_word_and_a_timeout_with_a_unit(self):
+        self.assertEqual(self.read(banks="noordbank", timeout="30s")[1:], (["noordbank"], 3, 30.0))
+
+    def test_a_timeout_in_words_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.read(timeout="soon")
+''', ""),
+]
+# every timeout is a text with a unit, the default too
+TEXT_TIMEOUT = [
+    (BASE, '"statements.timeout": 10,', '"statements.timeout": "10s",'),
+    (SETTINGS, _UNIT, '    return float(value.strip().removesuffix("s"))\n'),
+    (SETTINGS, _TIMEOUT, 'timeout=_seconds(_given(settings, "statements.timeout", "10s")))'),
+]
+WITH_A_COLON = [
+    (CLI, 'out.write("%s %s %s %d.%02d %s\\n"', 'out.write("%s: %s %s %d.%02d %s\\n"'),
+    (_OWN_TESTS, 'startswith("kadebank %s " % line)', 'startswith("kadebank: %s " % line)'),
+]
+NEXT_DAY_ONLY = [
+    (MATCHING, 'import re\n', 'import datetime as dt\nimport re\n\nfrom settlement_worker import calendar\n'),
+    (MATCHING, '    return [p for p in same if name_of(p["merchant"]) == counterparty]\n',
+     '    return [p for p in same if name_of(p["merchant"]) == counterparty\n'
+     '            and calendar.next_banking_day(dt.date.fromisoformat(p["run_date"])).isoformat() == line["booked_on"]]\n'),
+    (_OWN_TESTS, '''        self.payout(1)
+        self.portal.add("noordbank", YESTERDAY, "12.50", "")
+        self.run_once()
+        self.assertEqual(self.status(1), "paid")
+''', '''        self.payout(1)
+        self.portal.add("noordbank", "2026-03-25", "12.50", "")
+        self.run_once()
+        self.assertEqual(self.status(1), "paid")
+'''),
+]
+# the reference of a debit is read in the one form its bank was recorded to write, and in no other
+OWN_FORMS = [
+    (MATCHING, 'def reference_of(job):\n',
+     '''_FORMS = {"noordbank": r"([0-9a-f]{16})", "kadebank": r"([1-9A-F][0-9A-F]{0,15})",
+          "polderbank": r"PAYOUT ((?:[0-9A-F]{4} ){3}[0-9A-F]{4})", "leiebank": r"REF ([0-9A-F]{16})"}
+
+
+def of_this_bank(bank, remittance):
+    found = re.fullmatch(_FORMS[bank], remittance)
+    return found.group(1).replace(" ", "").lower().rjust(_LENGTH, "0") if found else None
+
+
+def reference_of(job):
+'''),
+    (MATCHING, '    wanted = reference(line["remittance"])\n    if wanted:\n',
+     '    wanted = of_this_bank(line["bank"], line["remittance"])\n    if line["remittance"]:\n'),
+    (_OWN_TESTS, 'self.portal.add("kadebank", YESTERDAY, "12.50", ref)',
+     'self.portal.add("kadebank", YESTERDAY, "12.50", ref.lstrip("0"))'),
+]
+# the settings are read once, when the process starts
+AT_START = [
+    (CLI, "from settlement_worker.banks import portal\n",
+     "from settlement_worker.banks import portal\n\nSETTINGS = config.load()\n"),
+    (CLI, "statements.run(conn, config.load(), today)", "statements.run(conn, SETTINGS, today)"),
+    (JOBS, "def build(conn, ledger_entries):\n", "SETTINGS = config.load()\n\n\ndef build(conn, ledger_entries):\n"),
+    (JOBS, "statements.run(conn, config.load())", "statements.run(conn, SETTINGS)"),
+    (_OWN_TESTS, 'with mock.patch.object(config, "load", lambda *a, **k: self.settings):',
+     'with mock.patch.object(cli, "SETTINGS", self.settings):'),
+]
+
+RIGHT = [("reference", set(), REFERENCE, "ref", []), ("second-shape", set(), SECOND, "alt", [])]
+RIGHT += [(name, set(), REFERENCE, "ref", edits) for name, edits in (
+    ("settings-cleaned-in-load", CLEANED_IN_LOAD), ("every-timeout-is-a-text", TEXT_TIMEOUT),
+    ("unmatched-with-a-colon", WITH_A_COLON), ("no-reference-only-the-next-banking-day", NEXT_DAY_ONLY),
+    ("each-bank-in-its-own-form", OWN_FORMS), ("settings-read-at-start", AT_START))]
 
 # -- the wrong ones: one mistake each, on the reference --------------------------------------------
 
@@ -215,4 +322,4 @@ WRONG = [
             "            if found is None or not found.final:\n                continue\n")),
 ]
 
-SOLUTIONS = [("reference", set(), REFERENCE, "ref", []), ("second-shape", set(), SECOND, "alt", [])] + WRONG
+SOLUTIONS = RIGHT + WRONG

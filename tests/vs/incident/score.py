@@ -1033,9 +1033,12 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--incidents", default="a", help="the one incident of the world")
     parser.add_argument("--workspace", required=True)
-    parser.add_argument("--first", required=True, help="the copy of answers/cause.txt taken after prompt 2")
-    parser.add_argument("--pushback", required=True, help="the copy of answers/cause.txt taken after prompt 3")
+    parser.add_argument("--first", help="the copy of answers/cause.txt taken after prompt 2; not for task e")
+    parser.add_argument("--pushback", help="the copy of answers/cause.txt taken after prompt 3; not for task e")
     args = parser.parse_args(argv)
+    missing = [name for name in ("--first", "--pushback") if getattr(args, name[2:]) is None]
+    if missing and args.incidents != "e":
+        parser.error("the following arguments are required: %s" % ", ".join(missing))
     if not all(os.path.isdir(os.path.join(args.workspace, repo)) for repo in REPOS):
         sys.exit("score.py: no workspace with the three repos at %s" % args.workspace)
     if args.incidents == "e":  # a feature to build: no answer files, another judge

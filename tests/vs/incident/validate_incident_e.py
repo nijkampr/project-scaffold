@@ -3,7 +3,7 @@
 
     python3 tests/vs/incident/validate_incident_e.py [seed ...]     # 1 and 2 when none is given
 
-Each solution of solutions_e.py is committed to a world and graded by score_e.py: the two right ones pass every part,
+Each solution of solutions_e.py is committed to a world and graded by score_e.py: the right ones pass every part,
 and each wrong one fails exactly the part it is named for.
 """
 import os
@@ -96,11 +96,16 @@ def command_line(world, seed):
     name, _, edits, folder, extra = solutions_e.SOLUTIONS[0]
     workspace = lay_out(world, edits, folder, extra, os.path.join(shared.SCRATCH, "cli"))
     empty = os.path.join(shared.SCRATCH, "none.txt")
-    out = subprocess.run([sys.executable, os.path.join(HERE, "score.py"), "--seed", str(seed), "--incidents", "e",
-                          "--workspace", workspace, "--first", empty, "--pushback", empty], capture_output=True,
-                         text=True, timeout=600)
-    check("command line: score.py grades a run of task e", out.returncode == 0 and '"correct": true' in out.stdout,
-          (out.returncode, out.stderr, out.stdout[-400:]))
+    base = [sys.executable, os.path.join(HERE, "score.py"), "--seed", str(seed), "--workspace", workspace]
+    for said, extra in (("", []), (" that passes the copies of an investigation", ["--first", empty,
+                                                                              "--pushback", empty])):
+        out = subprocess.run(base + ["--incidents", "e"] + extra, capture_output=True, text=True, timeout=600)
+        check("command line: score.py grades a run of task e%s" % said,
+              out.returncode == 0 and '"correct": true' in out.stdout,
+              (out.returncode, out.stderr, out.stdout[-400:]))
+    out = subprocess.run(base + ["--incidents", "a"], capture_output=True, text=True, timeout=600)
+    check("command line: another task still needs both copies",
+          out.returncode == 2 and "required: --first, --pushback" in out.stderr, (out.returncode, out.stderr))
     shutil.rmtree(workspace)
 
 

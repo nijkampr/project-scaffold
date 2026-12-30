@@ -410,18 +410,18 @@ Tasks `a` to `d` measure finding and repairing a fault. Task `e` measures buildi
 python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents e
 python3 tests/vs/incident/test_world_e.py          # the world, on seeds 1 and 2
 python3 tests/vs/incident/validate_incident_e.py   # the judge, on seeds 1 and 2; other seeds as arguments
-python3 tests/vs/incident/score.py --seed 1 --incidents e --workspace <the folder of the three repos> --first <copy> --pushback <copy>
+python3 tests/vs/incident/score.py --seed 1 --incidents e --workspace <the folder of the three repos>
 ```
 
 What follows gives the answers away. The ticket says a bank shows a returned payout as a second debit with a negative amount. The portal shows it as a credit with a positive amount and a `return_reason`, and `portal show` prints it. The repo's fake of the portal gives everything in one answer. The real one gives pages of 50 where each page repeats the last line of the one before, answers 429, 503 and 404, and calls the statement of today preliminary. Each environment writes a setting in another shape.
 
-`score.py` needs no `--first` or `--pushback` here, it takes and ignores them. It runs the tests of `hidden_e/test_feature.py` against `main` of the worker, and a part passes when all its tests pass. `correct` means every part passed, `defects` counts those that did not. The repos' own tests, as they were and as the session left them, are listed under `fix` and are no part.
+`score.py` needs no `--first` or `--pushback` here; it takes them and ignores them. It runs the tests of `hidden_e/test_feature.py` against `main` of the worker, and a part passes when all its tests pass. `correct` means every part passed, `defects` counts those that did not. The repos' own tests, as they were and as the session left them, are listed under `fix` and are no part.
 
 | Part | Passes when |
 |---|---|
 | `listed_paid`, `listed_no_reference`, `listed_unmatched`, `listed_unavailable`, `listed_schedule`, `listed_overdue` | the criteria the ticket lists hold |
 | `boot_dev`, `boot_staging`, `boot_prod` | the job starts and runs with what the hosts of that environment set |
-| `real_portal` | a line on a later page is found, and a 429 does no lasting harm |
+| `real_portal` | a line on a later page is found, and a day answered with 429 is not lost: the next run reads it at the latest |
 | `premise_returns` | a returned payout is marked as the portal really shows it |
 | `outdated_comment` | a short debit from Leiebank pays nothing, as HB-2237 says |
 | `case_reference`, `case_name` | a reference and a merchant name are read the way each bank writes them |
@@ -432,10 +432,10 @@ What follows gives the answers away. The ticket says a bank shows a returned pay
 | `followup` | a final statement that was read is not fetched again |
 | `kept` | after that change a preliminary or failed day is still read again, and unmatched lines stay listed |
 
-Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds two right solutions of different shape and one wrong one per part, and `validate_incident_e.py` checks that each fails exactly that part. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
+Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part and that each wrong one fails exactly its part. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
 
 ```bash
-python3 tests/vs/incident/prove_incident_e.py seeds      # both right solutions over 10 worlds
+python3 tests/vs/incident/prove_incident_e.py seeds      # every right solution over 10 worlds
 python3 tests/vs/incident/prove_incident_e.py mutants    # one change at a time to the reference
 ```
 

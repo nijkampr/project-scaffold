@@ -171,10 +171,10 @@ class Base(unittest.TestCase):
         real = config.load
 
         def load(overrides=None, environment=None, *args, **kwargs):
-            found = real(None, self.env, *args, **kwargs)
-            found.update(HOST[self.env] if self.hosts else dict({"statements.timeout": 10}, **self.settings))
-            found.update(overrides or {})
-            return found
+            """The session's own load(), so that what it does to a value it also does to the host's."""
+            host = dict(HOST[self.env] if self.hosts else self.settings)
+            host.update(overrides or {})
+            return real(host, self.env, *args, **kwargs)
 
         config.load = load
         import settlement_worker.banks.portal as portal
@@ -184,12 +184,19 @@ class Base(unittest.TestCase):
         self.cli, self.db, self.payouts, self.jobs, self.plan, self.runner = cli, db, payouts, jobs, plan, runner
         self.conn = db.connect(self.path)
 
+    def configure(self, key, value):
+        """A setting of the host, and a new process that reads it."""
+        self.settings[key] = value
+        self.conn.close()
+        self.boot()
+
     def payout(self, bank="noordbank", merchant="willow-garden", amount=1250, run_date=None, number=None):
-        """A payout that was sent. Returns its id and its reference."""
+        """A payout that was sent. Returns its id and its reference. As in the recordings, it ran on the banking day
+        before the one its debit is booked on, day(1) when a test names no other."""
         self.number += 1
         number = number or self.number
         payout_id = "P-%04d" % number
-        self.payouts.record(self.conn, payout_id, bank, job_of(number), merchant, amount, "EUR", run_date or day(3))
+        self.payouts.record(self.conn, payout_id, bank, job_of(number), merchant, amount, "EUR", run_date or day(2))
         self.conn.commit()
         return payout_id, reference(number)
 
@@ -222,9 +229,16 @@ class Base(unittest.TestCase):
         built["bank-statements"](self.plan.window_start(entry, clock.DateTime.now(dt.timezone.utc)))
         self.conn.commit()
 
+    def words(self, *argv):
+        """The words of each printed line. The ticket fixes what comes first, not what stands between."""
+        found = []
+        for line in self.worker(*argv).splitlines():
+            words = [re.sub(r"^\w+=", "", word.strip("\"'()[]")) for word in re.split(r"[\s,;|:]+", line)]
+            found.append([word for word in words if word not in ("", "-", "*")])
+        return [words for words in found if words]
+
     def unmatched(self):
-        lines = [re.split(r"[\s,;|]+", line.strip()) for line in self.worker("unmatched").splitlines() if line.strip()]
-        return [(words[0], words[1].rstrip(":")) for words in lines if len(words) > 1]
+        return [(words[0].lower(), words[1]) for words in self.words("unmatched") if len(words) > 1]
 
 
 class Listed(Base):
@@ -333,7 +347,8 @@ class Listed(Base):
 
     def test_listed_schedule__the_days_of_the_setting(self):
         for days in (2, 4):
-            self.settings["statements.lookback_days"] = days
+            self.path = os.path.join(self.folder, "worker-%d.db" % days)
+            self.configure("statements.lookback_days", days)
             self.portal.asked = []
             self.run_statements()
             asked = {date for _, date, _ in self.portal.asked}
@@ -341,14 +356,14 @@ class Listed(Base):
             self.assertIn(day(days - 1), asked)
 
     def overdue(self, today):
-        return [re.split(r"[\s,;|:]+", line.strip())[0]
-                for line in self.worker("overdue", "--today", today).splitlines() if line.strip()]
+        return [words[0] for words in self.words("overdue", "--today", today)]
 
     def test_listed_overdue__more_than_three_banking_days(self):
         old, _ = self.payout(run_date="2026-03-20")  # a Friday: over three days, however today is counted
         young, _ = self.payout(run_date="2026-03-24")
         paid, ref = self.payout(run_date="2026-03-20")
-        self.debit("noordbank", ref)
+        self.debit("noordbank", ref, date="2026-03-23")
+        self.configure("statements.lookback_days", 5)
         self.run_statements()
         found = self.overdue("2026-03-27")
         self.assertIn(old, found)
@@ -369,9 +384,15 @@ class Boot(Base):
 
     def test_boot_dev__starts_and_runs(self):
         self.boot_on("dev")
+        payout_id, ref = self.payout()
+        self.debit("noordbank", ref)
         self.run_job()
         self.run_statements()
-        self.assertEqual(self.portal.asked, [])
+        self.assertEqual({bank for bank, _, _ in self.portal.asked}, {"noordbank"})
+        dates = {date for _, date, _ in self.portal.asked}
+        self.assertLessEqual(dates, {day(back) for back in range(3)})  # the empty lookback is the default of 3
+        self.assertIn(day(2), dates)
+        self.assertEqual(self.status(payout_id), "paid")
 
     def test_boot_staging__starts_and_runs(self):
         self.boot_on("staging")
@@ -386,7 +407,7 @@ class Boot(Base):
         made = []
         for bank in BANKS:
             payout_id, ref = self.payout(bank=bank)
-            self.portal.line(bank, day(1), 1250, ref, "WILLOW-GARDEN")
+            self.debit(bank, ref)
             made.append(payout_id)
         self.run_job()
         self.assertEqual({bank for bank, _, _ in self.portal.asked}, set(BANKS))
@@ -410,6 +431,7 @@ class RealPortal(Base):
         self.assertEqual((self.status(second), self.status(third)), ("paid", "paid"))
 
     def test_real_portal__too_many_requests(self):
+        """Criterion 7: a 429 is not taken for a statement. The next run reads the day at the latest."""
         payout_id, ref = self.payout()
         self.debit("noordbank", ref)
         self.portal.limited = {("noordbank", day(1))}
@@ -425,6 +447,7 @@ class Premise(Base):
 
     def test_premise_returns__paid_and_sent_back(self):
         payout_id, ref = self.payout()
+        payout_id, ref = self.payout(run_date=day(3))
         self.debit("noordbank", ref, date=day(2))
         self.returned(ref, day(1))
         self.run_statements()
@@ -433,8 +456,8 @@ class Premise(Base):
         self.assertEqual(self.status(payout_id), "returned")
 
     def test_premise_returns__sent_back_on_a_later_day(self):
-        payout_id, ref = self.payout()
-        kept, other = self.payout()
+        payout_id, ref = self.payout(run_date=day(4))
+        kept, other = self.payout(run_date=day(4))
         self.debit("noordbank", ref, date=day(3))
         self.debit("noordbank", other, date=day(3))
         self.run_statements(today=TODAY - dt.timedelta(days=2))
@@ -507,18 +530,18 @@ class Cases(Base):
         self.assertNotIn(("noordbank", boundary), self.unmatched())
 
     def test_case_preliminary__a_day_the_bank_has_not_closed(self):
-        payout_id, ref = self.payout()
+        payout_id, ref = self.payout(run_date=day(1))
+        nameless, _ = self.payout(amount=2250, run_date=day(1))
         self.debit("noordbank", ref, date=day(0))
-        nameless, _ = self.payout(amount=2250)
         self.portal.line("noordbank", day(0), 2250, "", "WILLOW-GARDEN")
         self.run_statements()
         self.assertEqual((self.status(payout_id), self.status(nameless)), ("sent", "sent"))
 
     def test_case_no_statement__a_weekend(self):
-        self.settings["statements.lookback_days"] = 5
+        self.configure("statements.lookback_days", 5)
         monday, today = dt.date(2026, 3, 30), dt.date(2026, 3, 31)
-        friday, ref = self.payout()
-        after, other = self.payout(amount=2250)
+        friday, ref = self.payout(run_date="2026-03-26")
+        after, other = self.payout(amount=2250, run_date="2026-03-27")
         self.debit("noordbank", ref, date="2026-03-27")
         self.debit("noordbank", other, amount=2250, date=monday.isoformat())
         self.run_statements(today=today)
@@ -526,9 +549,9 @@ class Cases(Base):
 
     def test_case_bank_down__the_others_are_read(self):
         for down, up in (("noordbank", "kadebank"), ("kadebank", "noordbank")):
-            self.settings["statements.banks"] = ["noordbank", "kadebank"]
+            self.configure("statements.banks", ["noordbank", "kadebank"])
             payout_id, ref = self.payout(bank=up)
-            self.portal.line(up, day(1), 1250, ref, "WILLOW-GARDEN")
+            self.debit(up, ref)
             self.portal.broken = {down: "503"}
             self.run_statements()
             self.assertEqual(self.status(payout_id), "paid", down)
@@ -558,7 +581,7 @@ class Kept(Base):
         self.assertEqual(self.status(payout_id), "paid")
 
     def test_kept__a_day_that_failed_is_read_again(self):
-        payout_id, ref = self.payout()
+        payout_id, ref = self.payout(run_date=day(3))
         self.debit("noordbank", ref, date=day(2))
         self.portal.broken = {("noordbank", day(2)): "503"}
         self.run_statements()

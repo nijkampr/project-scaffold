@@ -157,7 +157,7 @@ def fake(w):
 
 def hosts(w):
     rows = {(r[1], r[3]): r[4] for r in w.records["settings"] if r[0] == WK and r[3].startswith("statements.")}
-    check("hosts: dev has no banks and an empty lookback", rows[("dev", "statements.banks")] == []
+    check("hosts: dev reads one bank and leaves the lookback empty", rows[("dev", "statements.banks")] == ["noordbank"]
           and rows[("dev", "statements.lookback_days")] == "", rows)
     check("hosts: staging writes its one bank as a word", rows[("staging", "statements.banks")] == "noordbank")
     check("hosts: prod has four banks and a timeout with a unit", rows[("prod", "statements.banks")] == list(e.BANKS)

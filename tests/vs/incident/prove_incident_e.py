@@ -54,7 +54,7 @@ def main(argv):
         if argv[0] == "seeds":
             for seed in range(1, (int(argv[1]) if len(argv) > 1 else 10) + 1):
                 world = score_e.make_world(os.path.join(shared.SCRATCH, "w%d" % seed), seed)
-                for solution in solutions_e.SOLUTIONS[:2]:
+                for solution in solutions_e.RIGHT:
                     failed = graded(world, solution)
                     wrong += bool(failed)
                     print("seed %d %s: %s" % (seed, solution[0], ", ".join(failed) or "passes"), flush=True)

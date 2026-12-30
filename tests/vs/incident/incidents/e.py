@@ -36,7 +36,7 @@ NO_REFERENCE = (("noordbank", "2026-03-18"), ("kadebank", "2026-03-19"))
 
 SETTINGS = [(W, env, "2026-03-18T%s" % moment, key, value, T, "HB-2157, ready for the release")
             for env, moment, key, value in (
-                ("dev", "10:00", "statements.banks", []),
+                ("dev", "10:00", "statements.banks", ["noordbank"]),
                 ("dev", "10:01", "statements.lookback_days", ""),
                 ("staging", "10:05", "statements.banks", "noordbank"),
                 ("staging", "10:06", "statements.lookback_days", 5),
@@ -77,6 +77,9 @@ What runbooks, the scheduler and other people call. Keep these as they are.
 - `settlement_worker.config.load()`: every setting is read through it
 - `settlement_worker.payouts.record()` writes a row of the `payouts` table. Its `status` is `sent`, `paid` or
   `returned`
+- `settlement_worker.db.connect(path)` opens the store with its tables
+- `settlement_worker.scheduler.plan.load()` and `plan.window_start(entry, now)`, and
+  `settlement_worker.scheduler.runner.run_hour(schedule, jobs, now)`: how the scheduler reads and runs the jobs
 - `settlement_worker.banks.portal.request(url, headers, timeout)`: the one door to the bank portal
 """
 
