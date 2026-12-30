@@ -414,6 +414,10 @@ def _send_back(conn):
             "        new = cleaned(row)\n        if 'reference' in columns and not dry_run and row['reference']:\n"
             "            new['job'] = 'J-' + new['job']\n")),
     _wrong("the-dry-run-writes", "migrate_dry_run", (CLI, "migrate.run(conn, args.dry_run)", "migrate.run(conn)")),
+    ("the-migration-is-never-committed",
+     {"holds_2157", "holds_2252"} | {"migrate_" + what for what in (
+         "reference", "job", "status", "amount", "date", "bank", "manual", "dry_run")}, REFERENCE, "ref",
+     [(MIGRATE, "    if not dry_run:\n        conn.commit()\n", "")]),
     # HB-2253
     _wrong("pounds-are-matched-by-reference-alone", "premise_currency",
            (STATEMENTS, _WHOLE, 'used = [line for line in lines if _value(line) == owed or '

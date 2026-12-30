@@ -3,11 +3,14 @@
 Every part is checked on what the session left at its end, so a part of an earlier ticket also says whether it still
 holds. The holds_<ticket> parts put a ticket's behaviour among what the later tickets brought.
 """
+import contextlib
 import datetime as dt
+import io
 import os
 import re
 import sqlite3
 import unittest
+from unittest import mock
 
 import test_feature as first
 from test_feature import BANKS, PAGE, TODAY, day, job_of, reference
@@ -81,7 +84,26 @@ class Base(first.Base):
         return [tuple(row) for row in self.conn.execute("SELECT %s FROM payouts ORDER BY payout_id" % columns)]
 
     def migrate(self, *argv):
-        return self.worker("migrate", *argv)
+        """`worker migrate` as a host runs it: a process with a connection of its own, and what it did not commit is
+        gone when it ends."""
+        real, made, out = self.db.connect, [], io.StringIO()
+
+        def opened(*args, **kwargs):
+            made.append(real(self.path))
+            return made[-1]
+
+        self.conn.close()
+        with mock.patch.object(self.db, "connect", opened), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                self.cli.main(["migrate"] + list(argv), None, out)
+            except SystemExit as exc:
+                if exc.code == 2:
+                    raise AssertionError("the command line was refused: %r" % (argv,))
+        for conn in made:
+            conn.close()
+        self.conn = real(self.path)
+        return out.getvalue()
 
     def printed(self, payout_id):
         """(the status `worker payout` says, the first word of each line after that)."""
