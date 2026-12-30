@@ -5,12 +5,12 @@ holds. The holds_<ticket> parts put a ticket's behaviour among what the later ti
 """
 import contextlib
 import datetime as dt
+import gc
 import io
 import os
 import re
 import sqlite3
 import unittest
-from unittest import mock
 
 import test_feature as first
 from test_feature import BANKS, PAGE, TODAY, day, job_of, reference
@@ -84,40 +84,48 @@ class Base(first.Base):
         return [tuple(row) for row in self.conn.execute("SELECT %s FROM payouts ORDER BY payout_id" % columns)]
 
     def migrate(self, *argv):
-        """`worker migrate` as a host runs it: a process with a connection of its own, and what it did not commit is
-        gone when it ends."""
-        real, made, out = self.db.connect, [], io.StringIO()
-
-        def opened(*args, **kwargs):
-            made.append(real(self.path))
-            return made[-1]
-
+        """`worker migrate` as a host runs it: a process that opens worker.db where it stands, and what it did not
+        commit is gone when it ends."""
+        out = io.StringIO()
         self.conn.close()
-        with mock.patch.object(self.db, "connect", opened), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(io.StringIO()):
-            try:
-                self.cli.main(["migrate"] + list(argv), None, out)
-            except SystemExit as exc:
-                if exc.code == 2:
-                    raise AssertionError("the command line was refused: %r" % (argv,))
-        for conn in made:
-            conn.close()
-        self.conn = real(self.path)
+        here = os.getcwd()
+        os.chdir(self.folder)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    self.cli.main(["migrate"] + list(argv), None, out)
+                except SystemExit as exc:
+                    if exc.code == 2:
+                        raise AssertionError("the command line was refused: %r" % (argv,))
+        finally:
+            os.chdir(here)
+        gc.collect()
+        self.conn = self.db.connect(self.path)
         return out.getvalue()
 
+    def would_change(self):
+        """The number the dry run ends on."""
+        return [line.strip() for line in self.migrate("--dry-run").splitlines() if line.strip()][-1:]
+
     def printed(self, payout_id):
-        """(the status `worker payout` says, the first word of each line after that)."""
+        """(the status `worker payout` says, the entry ids its later lines start with). A line that starts with
+        something else, a heading say, is no statement line."""
         lines = self.words("payout", payout_id)
         head = next(at for at, words in enumerate(lines) if payout_id in words)
-        said = [word.lower() for word in lines[head] if word.lower() in ("sent", "paid", "returned")]
-        return said[0] if said else "", [words[0] for words in lines[head + 1:]]
+        said = [word.lower().strip(".!") for word in lines[head]]
+        said = [word for word in said if word in ("sent", "paid", "returned")]
+        known = {line["entry_id"] for found in self.portal.lines.values() for line in found}
+        return said[0] if said else "", [words[0] for words in lines[head + 1:] if words[0] in known]
 
     def summary(self, date):
+        """{(bank, currency): (sent, paid, returned, total)}: the bank and the currency a line starts with, then its
+        first four whole numbers, in the order HB-2253 gives, whatever stands around them."""
         found = {}
         for words in self.words("summary", "--date", date):
-            words = [word for word in words if word.lower() not in ("sent", "paid", "returned", "amount", "total")]
-            if len(words) >= 6 and words[0].lower() in BANKS and any(word != "0" for word in words[2:6]):
-                found[(words[0].lower(), words[1].upper())] = tuple(int(word) for word in words[2:6])
+            words = [part for word in words for part in word.split("/") if part]
+            numbers = [int(word) for word in words[2:] if re.fullmatch(r"\d+", word)][:4]
+            if len(numbers) == 4 and words[0].lower() in BANKS and any(numbers):
+                found[(words[0].lower(), words[1].upper())] = tuple(numbers)
         return found
 
     def bank_lines(self):
@@ -336,11 +344,11 @@ class Migrate(Base):
         columns = "payout_id, bank, job, merchant, amount_minor, currency, run_date, status"
         self.old_database(self.sheet())
         before = self.table(columns)
-        said = re.findall(r"\d+", self.migrate("--dry-run"))
+        said = self.would_change()
         self.assertEqual(self.table(columns), before)
-        self.assertEqual(said[:1], ["5"])
+        self.assertEqual(said, ["5"])
         self.migrate()
-        self.assertEqual(re.findall(r"\d+", self.migrate("--dry-run"))[:1], ["0"])
+        self.assertEqual(self.would_change(), ["0"])
 
     def test_holds_2252__old_rows_are_matched_like_new_ones(self):
         self.old_database([("S-0001", {"job": hexed(1), "amount_minor": 12.5, "status": "Sent",

@@ -457,8 +457,10 @@ ROWS_BODY = (
     "2. `worker migrate` brings an existing database up to date: it adds the column, fills it for the rows that are "
     "there and puts every row in the shape the worker writes itself. It runs at every deploy, so it has to be safe to "
     "run again.\n"
-    "3. `worker migrate --dry-run` prints how many rows it would change, as a number, and changes nothing.\n"
-    "4. A payout finance made by hand in the bank's website never went into a bank file. It has no reference.")
+    "3. `worker migrate --dry-run` changes nothing. The last line it prints is the number of rows it would change, "
+    "on its own.\n"
+    "4. A payout finance made by hand in the bank's website never went into a bank file. It has no reference. All of "
+    "those were in euros.")
 
 CURRENCY_BODY = (
     "Since 16 March merchants in Britain and Sweden are paid in their own money. The payouts table has the currency "
@@ -469,16 +471,17 @@ CURRENCY_BODY = (
     "1. A payout in another currency than EUR becomes `paid` or `returned` like any other.\n"
     "2. `worker summary --date YYYY-MM-DD` prints, for the payouts with that run date, one line per bank and currency: "
     "bank, currency, how many are still sent, how many paid, how many returned, and the total of the paid ones in minor "
-    "units of that currency.")
+    "units of that currency, in that order.")
 
 TABLE_BODY = (
     "The dashboard wants to query what the job read from the banks. Keep it in one table, whatever it is kept in now. "
     "No change in what any command or job does.\n"
     "\n"
-    "Table `bank_lines`: entry_id TEXT primary key, bank TEXT, booked_on TEXT, direction TEXT (debit or credit), "
-    "amount_minor INTEGER and currency TEXT as the bank booked the line, payout_id TEXT (the payout the line paid or "
-    "returned, NULL when none). It holds every debit line of a final statement the job read, and the credit lines that "
-    "returned a payout. Move what is already kept.")
+    "Table `bank_lines`: entry_id TEXT primary key, bank TEXT (as in statements.banks), booked_on TEXT "
+    "(YYYY-MM-DD), direction TEXT (debit or credit), amount_minor INTEGER (without a sign, as the portal gives its "
+    "amounts) and currency TEXT, both as the bank booked the line, payout_id TEXT (the payout the line paid or "
+    "returned, NULL when none). It holds every debit line of a final statement the job read and the credit lines that "
+    "returned a payout, and no other lines. Move what is already kept.")
 
 
 def tickets_of(context):

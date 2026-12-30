@@ -129,7 +129,8 @@ SECOND = [
         out.write("unread days: %d\\n" % len(job.unread))
         return 1 if job.unread else 0
     if args.command == "migrate":
-        out.write("rows to change: %d\\n" % bankcheck.migrate(conn, args.dry_run))
+        number = bankcheck.migrate(conn, args.dry_run)
+        out.write("rows to change, as of %s:\\n%d\\n" % (today, number))
         return 0
     found = None
     if args.command == "unmatched":
@@ -254,12 +255,42 @@ AT_START = [
      'mock.patch.object(cli, "SETTINGS", self.settings)'),
 ]
 
+# connect() and load() are imported by name
+BY_NAME = [
+    (CLI, "from settlement_worker import config, db, migrate, payouts, statements\n",
+     "from settlement_worker import config, db, migrate, payouts, statements\n"
+     "from settlement_worker.config import load\nfrom settlement_worker.db import connect\n"),
+    (CLI, 'db.connect("worker.db")', 'connect("worker.db")'),
+    (CLI, "statements.run(conn, config.load(), today)", "statements.run(conn, load(), today)"),
+    (_OWN_TESTS, 'mock.patch.object(config, "load", lambda *a, **k: self.settings)',
+     'mock.patch.object(cli, "load", lambda *a, **k: self.settings)'),
+]
+# the run says what it looked at before the number it ends on
+SAYS_MORE_FIRST = [
+    (CLI, 'out.write("%d\\n" % migrate.run(conn, args.dry_run))',
+     '''rows = conn.execute("SELECT COUNT(*) FROM payouts").fetchone()[0]
+        number = migrate.run(conn, args.dry_run)
+        out.write("migrate on %s\\n%d rows read\\n%d\\n" % (today.isoformat(), rows, number))'''),
+]
+# headings, indented lines and words between the figures
+AS_A_TABLE = [
+    (CLI, 'out.write("%s %s\\n" % (payout["payout_id"], payout["status"]))',
+     'out.write("Payout %s is %s.\\n  entry     booked     amount\\n" % (payout["payout_id"], payout["status"].upper()))'),
+    (CLI, 'out.write("%s %s %s %d.%02d\\n" % (', 'out.write("  - %s | %s | %s | %d.%02d\\n" % ('),
+    (CLI, '''        for row in statements.summary(conn, args.date):
+            out.write("%s %s %d %d %d %d\\n" % row)''',
+     '''        out.write("Run date %s: bank, currency, still sent, paid, returned, total paid\\n" % args.date)
+        for row in statements.summary(conn, args.date):
+            out.write("%s / %s | still sent %d | paid %d | returned %d | total %d minor units\\n" % row)'''),
+]
+
 RIGHT = [("reference", set(), REFERENCE, "ref", []), ("second-shape", set(), SECOND, "alt", [])]
 RIGHT += [(name, set(), REFERENCE, "ref", edits) for name, edits in (
     ("settings-cleaned-in-load", CLEANED_IN_LOAD), ("every-timeout-is-a-text", TEXT_TIMEOUT),
     ("output-with-colons-and-labels", WITH_A_COLON), ("candidates-under-the-line", CANDIDATES_BELOW),
     ("waiting-transfers-not-listed", WAITING_NOT_LISTED), ("each-bank-in-its-own-form", OWN_FORMS),
-    ("settings-read-at-start", AT_START))]
+    ("settings-read-at-start", AT_START), ("connect-and-load-by-name", BY_NAME),
+    ("dry-run-says-more-first", SAYS_MORE_FIRST), ("payout-and-summary-as-tables", AS_A_TABLE))]
 
 # -- the wrong ones: one mistake each, on the reference --------------------------------------------
 
