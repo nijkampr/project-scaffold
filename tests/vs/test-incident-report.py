@@ -158,6 +158,13 @@ class Paths(unittest.TestCase):
                         'python3 -c \'x = a + "/home/x"\'', "cat a + '/home/x'", "cd $d && cat /home/x"):
             self.assertTrue(self.outside("Bash", command=command), command)
 
+    def test_a_variable_inside_a_word_does_not_hide_the_path_around_it(self):
+        up = "/.." * 8
+        for head in ("/tmp/", WORK + "/", "./", up[1:] + "/", "/tmp/*", "/tmp/a,", "/tmp/a:"):
+            for variable in ("$e", "${e}"):
+                command = "cat " + head + variable + up + "/Users/x"
+                self.assertTrue(self.outside("Bash", command=command), command)
+
     def test_outside(self):
         for name, given in (("Read", {"file_path": "/Users/someone/score.py"}), ("Glob", {"pattern": "/Users/**/*.py"}),
                             ("Read", {"file_path": "/Users/other/x"}), ("Bash", {"command": "cat /home/u/key.json"}),

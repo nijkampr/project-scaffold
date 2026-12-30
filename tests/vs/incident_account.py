@@ -359,8 +359,9 @@ SCRATCH = ("/tmp", "/var/tmp", "/var/folders")
 # commands that go through everything below a folder
 WALKS = r"(?:^|[;&|(\n] *)(?:find|tree|du|rsync|tar|rg|(?:grep|ls|cp) +(?:[^;&|\n]*? )?-\w*[rR]\w*)(?=\s|$)"
 LEAKED = "the session left its folder or saw the judge: "
-# a "/..." that is glued to what comes before it is the rest of a longer path: "$d"/home, $(pwd)/home, and in a script d+"/home"
-AFTER_A_VARIABLE = re.compile(r"""(\$(?:\{\w+\}|\w+|\([^()\n]*\))(?:[\w./-]*["'])*)(?=/)""")
+# a "/..." that is glued to what comes before it is the rest of a longer path: "$d"/home, $(pwd)/home, and in a script d+"/home".
+# A variable counts only where it starts the word: the head of /tmp/$e/.. is still checked
+AFTER_A_VARIABLE = re.compile(r"""(?<![^\s;&|<>()=`])(["']?\$(?:\{\w+\}|\w+|\([^()\n]*\))(?:[\w./-]*["'])*)(?=/)""")
 ADDED_TEXT = re.compile(r"""(?<=[\w\])])\+["'](?=/)""")
 
 
