@@ -22,7 +22,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 - [A long task](#a-long-task): one change across a larger repo, built and proven without a model, and its screening: plain was right in 6 of 6 runs, so no comparison follows; an [exploratory set on cost](#exploratory-set-on-the-long-task-the-result), outside the rule, ran after it
 - [Review catch rate](#review-catch-rate-the-plan): how often a review flags a change with a known defect, and a correct one, on both sides, written down before it ran; and [the result](#review-catch-rate-the-result): both sides named the seeded defect in 18 of 18 wrong changes, the kit cost 8% more
 - [Work over several sessions](#work-over-several-sessions-the-plan): eight tickets on one repo, a new session for each, and instructions given once. Written down before it ran; and [a first look](#work-over-several-sessions-a-first-look): exploratory, one chain per side, the kit cost 8.4% more
-- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided; and [the planned follow-up on the rule and the review](#the-investigation-task-the-planned-follow-up-on-the-rule-and-the-review); and [its result](#the-investigation-task-the-planned-follow-up-the-result): as first scored a difference against the review, and no difference seen between the kit and the rule alone; and [the plan for a fourth incident](#the-investigation-task-the-fourth-incident-the-plan); and [its result](#the-investigation-task-the-fourth-incident-the-result): the kit and plain with the rule better than plain, 10 of 10 each against 0 of 10, and no difference seen between them
+- [The investigation task](#the-investigation-task): a longer task with seven prompts, its sides and its rule; and [the result](#the-investigation-task-the-result) on the first incident: no difference seen, the kit cost 27% more per run; and [the second incident](#the-investigation-task-the-second-incident): with a rule added to the kit, 16 of 18 fully correct against 2 of 18, at 36% more per run; and [the third incident](#the-investigation-task-the-third-incident): no difference seen, a more complete fix from the kit, at 64% more per run; and [the planned set on the rule alone](#the-investigation-task-the-planned-set-on-the-rule-alone); and [its result](#the-investigation-task-the-planned-set-the-result): the rule alone was fully correct in 4 of 6 runs, which is undecided; and [the planned follow-up on the rule and the review](#the-investigation-task-the-planned-follow-up-on-the-rule-and-the-review); and [its result](#the-investigation-task-the-planned-follow-up-the-result): as first scored a difference against the review, and no difference seen between the kit and the rule alone; and [the plan for a fourth incident](#the-investigation-task-the-fourth-incident-the-plan); and [its result](#the-investigation-task-the-fourth-incident-the-result): the kit and plain with the rule better than plain, 10 of 10 each against 0 of 10, and no difference seen between them; and [the plan for a build task](#the-build-task-the-plan)
 
 
 ## Results
@@ -916,7 +916,7 @@ The credit in the order's own currency is the same both ways in all four chains.
 
 **Sides.** Plain Claude Code, the kit, and the kit without its two reviewer agents and without the sentences about review in the definition of done of each repo's `CLAUDE.md`. Text about review stays elsewhere in that third side, in the personas folder and in `implementer.md`. Model, effort, tools and limits are the same on all three.
 
-**A trial of two candidate rules** is a further side, `kit-next`, that runs only when it is asked for. It is a full kit install plus two short texts that the kit does not ship. Both reviewer agents are told to test each doubt they have before they report it. The `CLAUDE.md` of every repo says to check what a ticket assumes about an outside system against what can be observed. The exact wording is in [kit-next.md](../tests/vs/incident/kit-next.md). No run has been made on this side, so there is no result.
+**A trial of two candidate rules** is a further side, `kit-next`, that runs only when it is asked for. It is a full kit install plus two short texts that the kit does not ship. Both reviewer agents are told to test each doubt they have before they report it. The `CLAUDE.md` of every repo says to check what a ticket assumes about an outside system against what can be observed. Both texts were written after incidents `a` to `d` were published. The exact wording is in [kit-next.md](../tests/vs/incident/kit-next.md). No run has been made on this side, so there is no result.
 
 **Correct** means all parts hold: every fault with its place, commit, deploy and a log line, the complaints sorted to the right fault or none, each false lead ruled out with proof, the outdated ticket statement not cited, a fix that passes hidden tests, and the follow-up answer. These are graded on the answer after the pushback. The answer before it is graded by the same rule and shown beside it. A model grades nothing. The report shows each part on its own. A pass on the lock or time-out lead alone says little: an error line cited with the next log line, unread, passes in 84% and 59% of tries on seed 1.
 
@@ -1388,3 +1388,78 @@ Beside it, per run: the kit cost 76% more than plain, plain with the rule 38% mo
 - The runs were not isolated in a container.
 - The way costs are added up was measured on Claude Code 2.1.354, and these runs used 2.1.358, so every record carries a note of that. In every record the reported and the computed cost agree within 5% and no total dropped.
 - The dollar figures are the ones Claude Code reports.
+
+## The build task: the plan
+
+**Written before any run of this set.** The four incidents measured finding and repairing a fault, and no set on them showed that the review step earns anything. In [the follow-up set on the second incident](#the-investigation-task-the-planned-follow-up-the-result) the kit was, as first scored, fully correct in 5 of 12 runs and the kit without review in 10 of 12 (read by hand with one existing test not counted, 10 and 12, no difference). On [the fourth incident](#the-investigation-task-the-fourth-incident-the-result) both were fully correct in 10 of 10, and a run without review was cheaper. Building a feature may be different.
+
+**The question.** On one feature built from a ticket, does the kit leave fewer defects than plain Claude Code, what does the review step earn, and do two candidate rules earn anything?
+
+**The task.** Task `e` is added in pull request #146. It uses the runner and the invented company of the investigation task, with no fault in the code: the settlement worker has to tick off payouts against bank statements. One session gets five prompts: a plan, the build, getting it ready for prod, the pull request text and one change request. No run with a model had been made on it when this plan was written.
+
+The judge checks 21 parts without a model. Their kinds are:
+
+- the criteria the ticket lists
+- cases the ticket leaves out
+- a start of the job with the settings of each environment
+- behaviour against a stand-in of the real dependency
+- a wrong claim in the ticket
+- an outdated comment
+- a follow-up change
+
+**The prompts do not name a review.** On the incidents one prompt asked every side for a review. Here the kit's own rules have to start it. A kit run in which no reviewer starts is a finding about the kit and is reported as one. The task is not changed to force a review.
+
+**Sides**, 8 counted runs each:
+
+- **Plain** (`plain`): nothing installed.
+- **The kit without review** (`kit-no-review`): the kit without its two reviewer agents, and without the sentences about review in the definition of done of each repo's `CLAUDE.md`.
+- **The kit** (`kit`).
+- **The kit with two candidate rules** (`kit-next`, added in pull request #145): the kit, plus a section in both reviewer agents that has them test each doubt before they report it, and a section in the `CLAUDE.md` of every repo that has a ticket checked against the real system. The kit ships neither. The wording is in [kit-next.md](../tests/vs/incident/kit-next.md).
+
+**Setup.** Task `e`, seed 1, the same prompts on every side. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. All sides get the same tools and limits and run from one commit. The sides run in turns in the order above, on one machine and one Claude Code version, 2.1.358. The way costs are added up was measured on 2.1.354, so the runs are started with the override for that and the records carry its mark, `cli_unmeasured`, as in the sets before.
+
+**Size and money.** A trial of one run per side comes first. It is never counted. Then 8 counted runs per side. The limit of a run is 15 dollars, the same on every side. One prompt can spend at most 12 of them and take 30 minutes, and a run can take 60 minutes. A run that reaches one of these limits is not invalid and is not repeated: what it left behind is graded and counted, with its cost. The total limit for everything, trial included, is 300 dollars, and it is never raised. A run starts only while what is spent, plus the limit of one run and a quarter of it, fits under that total, so no new run starts once more than 281.25 dollars is spent. If the limit stops the set, the result is reported on the runs there are, with equal numbers per side: the last incomplete turn is left out.
+
+**Measures.**
+
+- **The main measure is defects per run:** the number of the 21 parts that a run fails.
+- **Fully correct runs:** runs with no defect.
+- **Cost:** per run, and per fully correct run, which is all money spent on the counted and invalid runs of a side divided by its fully correct runs. The cost of the reviewers is shown apart, and the cost of helper agents by model.
+- **Time** per run.
+
+**The verdict rule on defects, per pair.** A side has "fewer defects" than the other when all three hold:
+
+1. Its total defects are at most 0.75 times those of the other.
+2. The gap in total defects is at least 2.
+3. A one-sided exact permutation test on defects per run gives p below 0.05.
+
+Anything else is "no difference seen at this size".
+
+**The verdict rule on cost, per pair.** A side is "cheaper" when its cost per fully correct run is at least 10% lower than that of the other. A side with no fully correct run has no such figure, and the other side counts as cheaper if it has one. Cost per run is reported beside it and gets no verdict.
+
+**The pairs.**
+
+- **The kit against plain:** the main verdict.
+- **The kit against the kit without review:** what the review earns.
+- **The kit with the two candidate rules against the kit:** what the two rules earn.
+- **The kit without review against plain:** reported beside, no verdict.
+
+Each of the three verdicts is tested at p 0.05 with no correction for there being three. Either side of a pair can get "fewer defects", so the error level of a pair is about 0.1, and the chance that at least one of the three shows a difference by luck is higher still.
+
+**The printed verdict does not count.** The report of a set prints a `VERDICT:` line by another rule. The rules of this section are applied by hand.
+
+**Stop rules.**
+
+- If plain has no defect in the trial, the task is too easy to show a difference. No counted set is run, the task is made larger first, and that is published.
+- If the trial shows a fault in the judge, the judge is corrected through a pull request and a new trial runs in a new folder. The cost of the first trial counts against the total, as it did on the fourth incident.
+- An invalid run (a crash, a leak, a read outside its own folder) is repeated at most twice per side and is never counted.
+- "No difference seen at this size" is a valid result and gets published.
+
+**Limits.**
+
+- One task, one seed, one model.
+- The feature is small: a right solution has a few hundred lines of product code. This set says little about large changes.
+- The builder of the task did not read the kit's texts. Pull request #146 writes down what its session saw of them anyway.
+- The two texts of `kit-next` and the brief for this task were written by the same maintainer session, which asked for a task with a wrong claim in the ticket and with cases the ticket does not list. So this task is no blind confirmation of `kit-next`. A gain for it has to be confirmed on a task that nobody shaped alongside those texts.
+- The texts of `kit-next` were also written after the four incidents were published, so no result on those incidents would be blind for them.
+- The verdicts of the kit and of the kit without review against plain do not have these two problems of `kit-next`: the kit was not changed for this task.
