@@ -1243,7 +1243,7 @@ Without the invalid run, a correct result of plain with the rule cost $2.81.
 
 ### The investigation task: the fourth incident, the plan
 
-**Written before any run of this set.** The results on the [second incident](#the-investigation-task-the-second-incident) point at one rule about damaged data: the [first set on the rule alone](#the-investigation-task-the-planned-set-the-result) was undecided at 4 of 6, and [the follow-up](#the-investigation-task-the-planned-follow-up-the-result) saw no difference between the kit and the rule alone. By the first scores of the follow-up the review did not earn its cost. A new incident has to confirm this. The second and the third incident have both been run since that rule was written (after the first incident), and their results were known while the kit could still be changed.
+**Written before any run of this set.** The results on the [second incident](#the-investigation-task-the-second-incident) point at one rule about damaged data: the [first set on the rule alone](#the-investigation-task-the-planned-set-the-result) was undecided at 4 of 6, and [the follow-up](#the-investigation-task-the-planned-follow-up-the-result) saw no difference between the kit and the rule alone. By the first scores of the follow-up the review did not earn its cost. A new incident has to confirm this. That rule was written after the runs of the first incident. The second and the third incident have both been run since, and their results were known while the kit could still be changed.
 
 **The new incident.** The fourth, `d`, was added in pull request #141. Its builder did not read the kit's texts. That pull request also writes down what the building session saw of the kit's text and results all the same. No run of any side had been made on `d` when this plan was written.
 
@@ -1254,7 +1254,7 @@ Without the invalid run, a correct result of plain with the rule cost $2.81.
 - **The kit** (`kit`).
 - **The kit without review** (`kit-no-review`).
 
-**Setup.** Incident `d`, seed 1. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. All sides get the same tools and limits. The sides run in turns, on one machine and one Claude Code version, 2.1.358. The way costs are added up was measured on 2.1.354, so the runs are started with the override for that and the records carry its mark, `cli_unmeasured`, as in the two sets before.
+**Setup.** Incident `d`, seed 1. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. All sides get the same tools and limits. All sides run from one commit. The sides run in turns, on one machine and one Claude Code version, 2.1.358. The way costs are added up was measured on 2.1.354, so the runs are started with the override for that and the records carry its mark, `cli_unmeasured`, as in the two sets before.
 
 **Size and money.** A trial of one run per side comes first, to prove the setup. It is never counted. Then 10 counted runs per side. The limit of a run is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 10 runs of its side, with its cost. A run that hits a time limit of the runner, per prompt or per run, is treated the same way: graded and counted. The total limit for trial and counted runs together is 150 dollars, and it will not be raised. A run cost about 2 dollars on the second incident, and up to about 4 for the kit on the first and third, so the 44 runs are expected to cost about 90 to 150 dollars.
 
@@ -1272,9 +1272,9 @@ One rule is new for this incident and is fixed here, before any run:
 
 - The fix is right when the hidden tests pass and the workspace's own tests pass as the session left them.
 - The hidden tests use only the interface that the README files of the repos name.
-- The original copies of the repos' tests still run. A failure there is reported beside the score and is not a miss.
+- The original copies of the repos' tests still run. A failure there is read from the run records for the result, is reported beside the score and is not a miss.
 
-The reason: on the second incident nine runs changed the call form of an internal function and rewrote its test with the behaviour intact, and were marked as misses. The earlier incidents keep their scoring.
+The reason: in the follow-up set on the second incident nine runs changed the call form of an internal function and rewrote its test with the behaviour intact, and were marked as misses. The earlier incidents keep their scoring.
 
 **Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows. The first scores decide the verdict. A later rescore or re-check changes neither which runs count nor the verdict. It is shown beside the first scores and marked.
 
@@ -1292,11 +1292,18 @@ The same rule the other way round gives "plain is better". Anything else is "no 
 
 **What a set of this size can see.** With 10 runs per side the third condition is the strict one. A gap of 5 or more runs always passes it, a gap of 4 only at 4 not correct against 0 and at 10 against 6, and a gap of 3 or less never does.
 
-**Cost.** Cost per correct result is all money spent on the counted and invalid runs of a side, divided by its correct runs. "The kit is cheaper per correct result" when its figure is at least 10% below that of plain. Cost per run and time per run are shown beside it.
+**Cost.** Cost per correct result is all money spent on the counted and invalid runs of a side, divided by its correct runs. Every pair that gets a verdict on correct runs also gets a cost verdict: the kit against plain, plain with the rule against plain, and the three pairs listed below. When both sides of a pair, A and B, have a figure, one of three holds:
+
+- "A is cheaper per correct result", when the figure of A is at least 10% below that of B.
+- "B is cheaper per correct result", when the figure of B is at least 10% below that of A.
+- Otherwise, "no difference in cost per correct result".
+
+Cost per run and time per run are shown beside it.
 
 - The trial runs are not part of the money of any side.
-- The invalid runs are. If the spend of an invalid run is unknown, the comparisons of that side get no cost verdict.
-- A side with no correct run has no figure. When one side has a figure and the other has none, the side with the figure counts as cheaper per correct result, said in those words and with no percentage.
+- The invalid runs are.
+- If the spend of a counted or an invalid run of a side is unknown, there is no cost verdict for any comparison with that side.
+- A side with no correct run has no figure. When one side of a pair has a figure and the other has none, the side with the figure counts as cheaper per correct result, said in those words and with no percentage.
 - When neither side has a figure, there is no cost verdict.
 
 **Beside the main question**, three pairs are read by a gap rule like that of the follow-up set: a gap of 5 or more correct runs of 10, in either direction, is "a difference", anything smaller is "no difference seen at this size". The reason is the same as there: with 10 runs a side, 5 is the smallest gap that a one-sided Fisher's exact test puts below 0.05 whatever the two counts are.
@@ -1305,6 +1312,8 @@ The same rule the other way round gives "plain is better". Anything else is "no 
 - The kit against the kit without review.
 - The kit without review against plain with the rule.
 
+**Either direction.** Every pair is tested in either direction, so the error level of a pair is the two-sided one, about 0.1, as the follow-up plan said. With five pairs, the chance that at least one shows a difference by luck is higher still.
+
 **If plain is correct in 9 or 10 of 10**, a comparison in which no rule gives a difference is reported as one where this incident cannot separate the sides, and this page will say so. A comparison in which a rule does give a difference keeps that verdict.
 
 **Stop rules.**
@@ -1312,6 +1321,6 @@ The same rule the other way round gives "plain is better". Anything else is "no 
 - An invalid run is repeated, at most twice per side, and its cost stays in the total of its side.
 - The set stops at the total limit and is then published as it stands.
 - The first scores are published as scored. A later reading by hand is shown beside them and marked as such, and does not change the verdict.
-- "No difference" and "the kit costs more" are valid results and get published.
+- "No difference seen at this size", "no difference in cost per correct result" and "plain is cheaper per correct result" are valid results and get published.
 
 **Limits.** This is one incident, 10 runs a side, one model for the main session and sessions of minutes, not hours. A change to the kit that is made after this result needs yet another incident.
