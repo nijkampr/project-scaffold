@@ -139,6 +139,32 @@ class Paths(unittest.TestCase):
                             ("Bash", {"command": "cat ../../../../x"})):
             self.assertEqual(self.outside(name, **given), [], given)
 
+    JOINED = ('mkdir $d%s $d/tmp', 'mkdir ${d}%s', 'mkdir "$d"%s', 'mkdir "${d}"%s', 'mkdir "$d/a.b"%s', 'mkdir $d""%s',
+              'mkdir $(mktemp -d)%s', 'mkdir "$(pwd)"%s', 'ls foo%s .%s',
+              'python3 -c \'env={"HOME":d+"%s"}\'', "python3 - <<E\nopen(d[0]+'%s')\nopen(f()+'%s')\nE")
+
+    def test_a_path_joined_to_other_text_is_not_absolute(self):
+        for root in ("/home", "/tmp", "/var", "/Users", "/root", "/private", "/Volumes", "/mnt", "/srv"):
+            for form in self.JOINED:
+                # a command that walks folders, where also the bare root counts
+                command = "git archive HEAD | tar -x -C $d; " + form.replace("%s", root)
+                self.assertEqual(self.outside("Bash", command=command), [], command)
+
+    def test_an_absolute_path_next_to_a_variable_or_a_quote_is_still_outside(self):
+        for command in ("cat /home/x", "tar -c /home", 'ls "/home/x"', "cat '/home/x'", "x --path=/home/x", "cat </home/x",
+                        "echo 1 >/dev/null; cat /home/x", 'ls "$d" /home/x', 'ls $d "/home/x"', 'ls "$d";cat "/home/x"',
+                        'P="$d":/home/x; cat $P /home/x', "cat $(cat /home/x)/y", 'cat "$(cat /home/x)"/y',
+                        'cat $(pwd) "/home/x"', 'python3 -c \'open("/home/x")\'', 'python3 -c \'run("cat "+"/home/x")\'',
+                        'python3 -c \'x = a + "/home/x"\'', "cat a + '/home/x'", "cd $d && cat /home/x"):
+            self.assertTrue(self.outside("Bash", command=command), command)
+
+    def test_a_variable_inside_a_word_does_not_hide_the_path_around_it(self):
+        up = "/.." * 8
+        for head in ("/tmp/", WORK + "/", "./", up[1:] + "/", "/tmp/*", "/tmp/a,", "/tmp/a:"):
+            for variable in ("$e", "${e}"):
+                command = "cat " + head + variable + up + "/Users/x"
+                self.assertTrue(self.outside("Bash", command=command), command)
+
     def test_outside(self):
         for name, given in (("Read", {"file_path": "/Users/someone/score.py"}), ("Glob", {"pattern": "/Users/**/*.py"}),
                             ("Read", {"file_path": "/Users/other/x"}), ("Bash", {"command": "cat /home/u/key.json"}),

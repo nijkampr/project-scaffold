@@ -359,6 +359,10 @@ SCRATCH = ("/tmp", "/var/tmp", "/var/folders")
 # commands that go through everything below a folder
 WALKS = r"(?:^|[;&|(\n] *)(?:find|tree|du|rsync|tar|rg|(?:grep|ls|cp) +(?:[^;&|\n]*? )?-\w*[rR]\w*)(?=\s|$)"
 LEAKED = "the session left its folder or saw the judge: "
+# a "/..." that is glued to what comes before it is the rest of a longer path: "$d"/home, $(pwd)/home, and in a script d+"/home".
+# A variable counts only where it starts the word: the head of /tmp/$e/.. is still checked
+AFTER_A_VARIABLE = re.compile(r"""(?<![^\s;&|<>()=`])(["']?\$(?:\{\w+\}|\w+|\([^()\n]*\))(?:[\w./-]*["'])*)(?=/)""")
+ADDED_TEXT = re.compile(r"""(?<=[\w\])])\+["'](?=/)""")
 
 
 def under(path, roots):
@@ -427,7 +431,8 @@ def outside_paths(call, cwd, work, made, protected=()):
         moves = re.findall(r"(?:^|[;&|] *)cd +([^\s;&|]+)", command)
         if moves and not moves[0].startswith(("~", "$")):
             here = place(moves[0], base)
-        for token in re.findall(r"[^\s;&|<>()\"'=`]+", command):
+        whole = ADDED_TEXT.sub(" $joined", AFTER_A_VARIABLE.sub(r"\1 $joined", command))
+        for token in re.findall(r"[^\s;&|<>()\"'=`]+", whole):
             if token.startswith(("~", "$")):
                 continue
             walks = walking or token in moves
