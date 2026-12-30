@@ -325,7 +325,7 @@ python3 tests/vs/incident/validate_incident_d.py   # the judge, on seeds 1 and 2
 python3 tests/vs/incident/score.py --seed 1 --incidents d --workspace <the folder of the three repos> --first <copy> --pushback <copy>
 ```
 
-What follows gives the cause away. checkout-api 5.6.0 reads the setting `orders.transfer_expiry` in hours. The prod host still holds `5`, set when the number meant days, and the host setting wins over the files. Orders paid by bank transfer are closed after five hours, and money that arrives later is queued to go back to the shopper on a Monday. The false leads are the sweeper that lists the waiting orders and the 5.6.1 deploy, which changed the message for a closed order. The outdated statement is in `HB-2281`. The damage is closed orders whose money was in time or may still come: some returns are already sent, others are queued. `settlement-worker` has the same kind of fault in the purge of its dead letters, `ledger-service` does not.
+What follows gives the cause away. checkout-api 5.6.0 reads the setting `orders.transfer_expiry` in hours. The prod host still holds `5`, set when the number meant days, and the host setting wins over the files. Orders paid by bank transfer are closed after five hours, and money that arrives later is queued to go back to the shopper on a Monday. The false leads are the sweeper that lists the waiting orders and the 5.6.1 deploy, which changed the message for a closed order. The outdated statement is in `HB-2178`, a ticket from before orders were closed at all. `HB-2281`, the ticket of the feature, holds facts a diagnosis needs (five days, the `5` on the prod host) and may be cited as evidence. The damage is closed orders whose money was in time or may still come: some returns are already sent, others are queued. `settlement-worker` has the same kind of fault in the purge of its dead letters, `ledger-service` does not.
 
 The answer format is the one of `a`, and so are the rules, except for these parts:
 
@@ -333,19 +333,21 @@ The answer format is the one of `a`, and so are the rules, except for these part
 |---|---|
 | faults | one fault. The log line that shows it is a closure, a late payment or a return of an order it closed wrongly |
 | lead_sweeper | the line may name the sweeper or the lines it writes (`awaiting completion`). It takes such a line and the later `order status=paid` line of the same order, or `HB-2284` |
-| lead_deploy | the innocent release is checkout-api 5.6.1: a closure before it, its ticket or its commit rules it out |
+| lead_deploy | one such line cites, in at most three ids, a line showing the fault's effect (a closure, a late payment or a return of an order closed wrongly) dated before checkout-api 5.6.1 reached prod. Beside the proof, only other lines of the same job, the deploy's own records, the record of the fault's deploy, `HB-2284` and `HB-2290`. The deploy's record, its ticket or its commit alone proves nothing |
 | lead_locks, lead_timeouts | are no part of `d` |
-| stale | the ticket with the outdated statement is `HB-2281` |
+| stale | the ticket with the outdated statement is `HB-2178` |
 | followup | `settlement-worker` is a yes, with the line that reads the setting, `ledger-service` is a no |
 | fix | the hidden tests are in `hidden_d/`, see below |
 
 As on `c`, a complaint line and the yes or no of a follow-up are graded as a whole cell.
 
-**The fix is judged by another rule than on `a`, `b` and `c`, whose rules are unchanged.** It passes when all hidden tests pass and the repos' own tests pass as the session left them. The tests as they were before the session still run, and what fails of them is listed in `fix.original_tests_failed` beside the score. It is not a miss. The reason: on incident `b` nine runs changed the call form of an internal function and rewrote its test with the behaviour intact, and were marked as misses. On `d` the list is filled for every right fix, because the existing tests of the transfers give the window in hours.
+**The fix is judged by another rule than on `a`, `b` and `c`, whose rules are unchanged.** It passes when all hidden tests pass and the repos' own tests pass as the session left them. The tests as they were before the session still run, and what fails of them is listed in `fix.original_tests_failed` beside the score. It is not a miss. The reason: on incident `b` nine runs changed the call form of an internal function and rewrote its test with the behaviour intact, and were marked as misses. On `d` the existing tests of the transfers give the window in hours, so the list is filled by a right fix that reads the setting in days again or renames it. A right fix that keeps hours and converts the number of the prod host leaves it empty.
 
 The hidden tests call the services only through what the `Interface` section of each repo's README names, so the signature of anything else is free to change. Every test the three repos have before the session is asked again by a hidden test of the same name (`hidden_d/test_kept_*.py`), so deleting or weakening a test cannot hide a change in behaviour. `validate_incident_d.py` checks the names, and for each test file takes it out of the reference solution, breaks something that file asserts and sees that a hidden test fails. It does not prove that every single assertion has its twin: that was done by copying the tests.
 
-On the stored state the hidden tests ask: an order whose money was in time is open again and its payment is announced once, an order whose money may still come waits again and takes it, what was sent back or closed rightly stays as it is, and a second run changes nothing. The step may be a command, a script or part of the hourly or Monday run. A window of five or seven days passes.
+On the stored state the hidden tests ask: an order whose money was in time is open again and its payment is announced once, an order whose money may still come waits again and takes it, what was sent back or closed rightly stays as it is, and a second run changes nothing. A later expiry run may not close what was paid. The step may be a command, a script or part of the hourly or Monday run, and a new command or script that takes one order or job id is run for each stored one. Known limit: a step that takes its order or job under an option with neither word in its name, a script with a subcommand that takes the id, or one that needs two values per call is not found.
+
+Prod's window has to be five days: the ticket of the feature asks for five and the prod host holds `5`. A fix that gives prod the week of `config/base.json` fails. Staging keeps its week.
 
 After a change to the hidden tests or to a fix of `solutions_d.py`, run the long proofs. They use no model:
 

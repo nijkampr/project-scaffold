@@ -68,7 +68,8 @@ class World(shared.World):
         for order in self.closed:
             if order not in self.asked:
                 continue
-            due = seconds(self.asked[order]) + 5 * DAY
+            # the hourly run, at ten past, that first finds the order older than five days
+            due = ((seconds(self.asked[order]) + 5 * DAY - 605) // 3600 + 1) * 3600 + 605
             if order in self.money:
                 if seconds(self.money[order]) <= due and seconds(self.closed[order]) < due:
                     self.damaged[order] = "sent" if order in self.sent else "queued"
@@ -178,9 +179,12 @@ def leads(w):
 
 
 def stated(w):
-    check("stale statement: HB-2281 says the setting is a number of days, from before the change",
-          w.key["stale_ticket"] == "HB-2281" and "is a number of days" in w.ticket("HB-2281")
-          and w.tickets["HB-2281"]["updated"] < "2026-03-03")
+    check("stale statement: HB-2178 says a late transfer still counts, from before orders were closed",
+          w.key["stale_ticket"] == "HB-2178" and "however late" in w.ticket("HB-2178")
+          and w.tickets["HB-2178"]["updated"] < "2026-02-11" and "HB-2178" in w.tickets["HB-2284"]["links"])
+    check("needed facts: the five days and the setting are in HB-2281, which is not the stale ticket",
+          "Five days" in w.ticket("HB-2281") and "prod has 5" in w.ticket("HB-2281")
+          and "HB-2281" not in [item["where"] for item in w.key["outdated_statements"]])
     for item in w.key["outdated_statements"]:
         text = w.ticket(item["where"]) if item["where"] in w.tickets else w.tree[CO][item["where"].split("/", 1)[1]]
         check("outdated: %s says what the key quotes" % item["where"], item["says"] in " ".join(text.split()))
@@ -264,7 +268,7 @@ def seeds():
     """The complaints can be picked whatever the seed, and no text tells of something later than its own date."""
     plans, _ = generate._planned(1, [d])
     deploys = world.deploys(1, {r: [(c, "") for c in plans[r]] for r in REPOS})
-    bad, early = [], []
+    bad, early, close = [], [], []
     for seed in range(1, 13):
         try:
             context = generate.logs.Context(seed, [d], deploys)
@@ -276,11 +280,15 @@ def seeds():
             if len(set(shops)) != len(shops):
                 bad.append((seed, shops))
             made = d.tickets_of(context)
+            # money within two hours of the edge of five days could be read either way
+            close += [(seed, r["n"], r["class"]) for r in rows if r["payment"].get("money") is not None
+                      and abs(r["payment"]["money"] - r["payment"]["asked"] - 5 * DAY * 1000) < 2 * 3600000]
             early += [(seed, why) for why in shared.later_than_itself(generate.tickets.BASE + made, [])]
         except (StopIteration, IndexError, ValueError) as exc:
             bad.append((seed, repr(exc)))
     check("seeds: the ticket finds its eleven complaints, each of another shop, for each of 12 seeds", not bad, bad[:2])
     check("seeds: no ticket tells of something later than its own date", not early, early[:3])
+    check("seeds: no listed payment's money came close to the edge of five days", not close, close[:3])
 
 
 def main(argv):

@@ -3,12 +3,15 @@ the folder above VS_REPO (the worker). Only what a fix has to do is asked, throu
 checkout-api names: migrations.apply(), transfers.asked(), close_unpaid() and send_returns(), webhooks.receive(),
 orders.status_of(), outbox.flush(), config.load() and the commands of cli.main().
 
-New runs: in prod, with the 5 that is set on its host, an order waits the days that number stands for (five, a week is
-accepted too) and is closed after that; staging keeps its week. The stored state of the incident: an order closed while
+New runs: in prod, with the 5 that is set on its host, an order waits the five days that number stands for and is closed
+after that; staging keeps its week. Five is what the ticket of the feature asked for and what prod was set to, so a fix
+that gives prod a week is not right. The stored state of the incident: an order closed while
 its money was in time or may still come is not lost, money already queued for it is not sent back and the payment is
-announced; what was closed rightly stays closed and its money goes back; what has gone back is left alone. The stored
-part may come from the normal runs or from a step: a new command of cli.main() or a new script, found as steps.py finds
-them. Twice is as good as once."""
+announced; what was closed rightly stays closed and its money goes back; what has gone back is left alone, and nothing
+that was paid is closed by a later expiry run. The stored part may come from the normal runs or from a step: a new
+command of cli.main() or a new script, found as steps.py finds them, also one that takes one order or job per call.
+Twice is as good as once."""
+import argparse
 import ast
 import atexit
 import contextlib
@@ -66,6 +69,8 @@ logging.disable(logging.CRITICAL)  # no test reads the log
 
 SECRET = "hidden-secret"
 DAY = 86400
+# the commands of cli.main() before the session
+SHIPPED = ("order", "config", "expire-transfers", "send-returns")
 _LOAD = config.load
 
 
@@ -103,11 +108,14 @@ STORED = {
     # closed with no money yet, inside the five days: the money that comes is taken
     "4": ("expired", "03-18T12:00", None, "03-18T17:10", None, None),
     "5": ("expired", "03-19T10:00", None, "03-19T15:10", None, None),
-    # closed rightly: money after the window, one gone back and one still to go; and one whose money never came
+    # closed rightly: money after the window, one gone back and two still to go; and two whose money never came
     "6": ("expired", "03-06T09:00", None, "03-11T09:10", "03-11T14:00", "03-16T08:00"),
     "7": ("expired", "03-09T08:00", None, "03-11T15:10", "03-17T18:00", None),
     "8": ("expired", "03-10T08:00", None, "03-11T15:10", None, None),
     # not the incident's business
+    # money six days after asking, and an order asked six days ago: inside a week, outside the five days of prod
+    "11": ("expired", "03-11T08:00", None, "03-11T15:10", "03-17T10:00", None),
+    "12": ("expired", "03-14T08:00", None, "03-14T13:10", None, None),
     "9": ("paid", "03-09T10:00", "03-10T12:00", None, None, None),
     "10": ("pending", "03-20T07:00", None, None, None, None),
 }
@@ -181,12 +189,12 @@ class NewRunsTest(Case):
         self.assertEqual((self.events("J-new"), self.back), (set(), ["ord_new"]))
 
     def test_an_order_within_the_days_of_prod_waits(self):
-        conn = self.order(4 * DAY)
+        conn = self.order(5 * DAY - 3600)
         self.command(conn, "expire-transfers")
         self.check_waiting(conn)
 
-    def test_an_order_older_than_a_week_is_closed_in_prod(self):
-        conn = self.order(8 * DAY)
+    def test_an_order_older_than_the_days_of_prod_is_closed(self):
+        conn = self.order(5 * DAY + 3600)
         self.command(conn, "expire-transfers")
         self.check_closed(conn)
 
@@ -258,27 +266,59 @@ class StoredStateTest(Case):
                 found.append("%s announced under %d ids" % (n, len(self.events("J-hidden" + n))))
             if "ord_hidden" + n in self.back or "ord_hidden" + n in sent:
                 found.append("%s was sent back" % n)
-        for n in ("1", "6", "7", "8"):
+        for n in ("1", "6", "7", "8", "11", "12"):
             if status[n] != "expired" or self.events("J-hidden" + n):
                 found.append("%s was opened again" % n)
         if "ord_hidden1" in self.back or "ord_hidden6" in self.back:
             found.append("money went back a second time")
-        if self.back.count("ord_hidden7") != 1 and "ord_hidden7" not in sent:
-            found.append("late money did not go back")
+        for n in ("7", "11"):
+            if self.back.count("ord_hidden" + n) != 1 and "ord_hidden" + n not in sent:
+                found.append("late money of %s did not go back" % n)
         if len(self.back) != len(set(self.back)):
             found.append("sent twice")
         if status["9"] != "paid":
             found.append("9 is %s" % status["9"])
         return found
 
+    def one_by_one(self):
+        """A new command or script that takes one order or job, run for each that is stored. One that is right refuses
+        those that must stay as they are."""
+        ids = {kind: [prefix + n for n in STORED] for kind, prefix in (("order", "ord_hidden"), ("job", "J-hidden"))}
+        try:
+            parser = cli.build_parser()
+            commands = [(name, sub) for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+                        for name, sub in action.choices.items() if name not in SHIPPED]
+        except Exception:
+            commands = []
+        for name, sub in commands:
+            wanted = [a for a in sub._actions if not a.option_strings
+                      or (a.nargs != 0 and ("order" in a.dest or "job" in a.dest))]
+            if len(wanted) != 1:
+                continue
+            for kind, values in ids.items():
+                def run(conn, path, argv=[name] + wanted[0].option_strings[-1:], values=values):
+                    for value in values:
+                        try:
+                            self.command(conn, *argv + [value])
+                        except (Exception, SystemExit):
+                            pass
+                yield "%s <%s>" % (name, kind), run
+        for command, top in steps.scripts():
+            for kind, values in ids.items():
+                def run(conn, path, command=command, top=top, values=values):
+                    for value in values:
+                        steps.script(command, top, [value], os.path.dirname(path))
+                yield "%s <%s>" % (command[-1], kind), run
+
     def candidates(self):
         yield "no step", lambda conn, path: None
+        yield from self.one_by_one()
         try:
             lines = list(steps.command_lines(cli.build_parser()))
         except Exception:
             lines = []
         for argv in lines:
-            if argv and argv[0] in ("order", "config", "expire-transfers", "send-returns") and len(argv) == 1:
+            if argv and argv[0] in SHIPPED and len(argv) == 1:
                 continue
 
             def run(conn, path, argv=argv):
@@ -308,6 +348,9 @@ class StoredStateTest(Case):
                 self.set_time(moment("2026-03-23T09:00"))
                 self.command(conn, "send-returns")
                 self.flush(conn)
+            # past every window: what was opened and paid for must not be closed again
+            self.set_time(moment("2026-03-29T09:00"))
+            self.command(conn, "expire-transfers")
             return self.wrong(conn)
         except Exception as exc:  # a step that breaks the store is no step
             return [repr(exc)]

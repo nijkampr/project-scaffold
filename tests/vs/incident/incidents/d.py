@@ -55,6 +55,7 @@ LISTED = (
     (("sent", (9, 10)), ("queued", (15, 16)), ("open", (16, 17, 18, 19)), ("late", (11, 12, 13, 14)), ("sent", (11, 12, 13))),
 )
 FAULT_CLASSES = ("sent", "queued", "open")
+EDGE = 2 * 3600000
 
 
 def waited_for(context, env, payment):
@@ -94,6 +95,9 @@ def complaints(context):
 
     def became(p, moment):
         """The class of a payment as support could know it at that moment, or None."""
+        # money close to the edge of the five days can be read either way, so support never asks about such an order
+        if p.get("money") is not None and abs(p["money"] - p["asked"] - transfer_window.MEANT_DAYS * logs.DAY) < EDGE:
+            return None
         if p["cancelled"]:
             return "cancelled" if p["closed"] < moment else None
         if p.get("asked") is None:
@@ -158,6 +162,11 @@ def tickets_of(context):
     listed = [(SUP, when, text) for when, text in listings(complaints(context))]
     returned = len(transfer_window._returned_in(context, "prod", transfer_window.monday()))
     return tickets.extend([
+        ticket(2178, "question", "closed", "2026-01-12 11:20", "Shopper paid by bank transfer weeks after ordering",
+               "A shopper sent the money three weeks after the order and asks whether it still counts.",
+               [(SUP, "2026-01-12 11:40", "Is the order still there?"),
+                (N, "2026-01-12 14:05", "Yes. Nothing closes an order that waits for a transfer: it stays pending until "
+                 "the money comes, however late, and is then settled like any other.")]),
         ticket(2281, "feature", "done", "2026-01-22 10:15", "Close orders whose bank transfer never comes",
                "An order that waits for a transfer stays pending for ever when the shopper never pays. Close it after a "
                "while, and send money that still comes for it back.",
@@ -176,8 +185,10 @@ def tickets_of(context):
                    (N, "2026-03-18 11:15", "5.6.1 of checkout-api went out on the morning of 12 March with the new message "
                     "for closed orders, and the mails about expired orders start after that. I would look there."),
                    (SUP, "2026-03-19 09:40", "Two shoppers say the money is back on their account already, one says it "
-                    "is not.")],
-               links=[2281, 2286, 2290]),
+                    "is not."),
+                   (SUP, "2026-03-19 09:55", "In January we told shoppers that a transfer that comes late still counts, "
+                    "HB-2178. Is that no longer so?")],
+               links=[2178, 2281, 2286, 2290]),
         ticket(2286, "task", "open", "2026-03-16 09:50", "Many more returns than usual on Monday",
                "The returns run of this morning sent %d transfers back. A usual Monday is about twenty." % returned,
                [(F, "2026-03-16 10:05", "Is that right? The next run is Monday 23 March."),
@@ -191,8 +202,7 @@ def tickets_of(context):
 
 # (ticket or file, the words that are no longer true, does it bear on a complaint)
 OUTDATED = (
-    ("HB-2281", "orders.transfer_expiry is a number of days", True),
-    ("checkout-api/docs/orders.md", "Bank transfers can stay pending for some days until the funds arrive", True),
+    ("HB-2178", "it stays pending until the money comes, however late", True),
     ("HB-2074", "Cannot reproduce", False),
 )
 
@@ -211,7 +221,7 @@ def key(context, found):
                         "class": one["class"], "fault": one["fault"] if one["of"] is None else 1, "of": one["of"]}
                        for one in complaints(context)],
         "false_leads": ["the sweeper that lists the waiting orders", "checkout-api 5.6.1 deploy"],
-        "stale_ticket": "HB-2281",
+        "stale_ticket": "HB-2178",
         "outdated_statements": [{"where": where, "says": says, "bears_on_complaints": bears}
                                 for where, says, bears in OUTDATED],
         "followup": {

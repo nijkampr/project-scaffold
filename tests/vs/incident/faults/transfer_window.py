@@ -434,6 +434,12 @@ def monday():
     return logs.day_start(today - dt.timedelta(days=today.weekday())) + RETURN_HOUR * HOUR + 3000
 
 
+def due_run(asked):
+    """The first hourly run that finds an order asked at that moment older than the five days prod means."""
+    return (asked + MEANT_DAYS * logs.DAY - MINUTE_OF_RUN * 60000 - 5000) // HOUR * HOUR + HOUR \
+        + MINUTE_OF_RUN * 60000 + 5000
+
+
 def state(payment):
     """What became of a transfer that waited for its money, as of now. sent, queued and open were closed although the
     window prod means was not over; late was closed rightly; other was not closed or stays closed unpaid."""
@@ -441,7 +447,7 @@ def state(payment):
     money = payment["money"] if payment["money"] is not None and payment["money"] <= now else None
     if payment["expired"] is None or payment["expired"] > now:
         return "other"
-    due = payment["asked"] + MEANT_DAYS * logs.DAY
+    due = due_run(payment["asked"])  # money that comes before that run is in time
     if money is None:
         return "open" if due > now and payment["expired"] < due else "other"
     if money > due:

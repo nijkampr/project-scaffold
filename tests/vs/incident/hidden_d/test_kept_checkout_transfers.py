@@ -20,13 +20,13 @@ class TransfersTest(unittest.TestCase):
         self.settings = config.load({"orders.transfer_expiry": 5}, environment="prod")
 
     def test_a_transfer_is_too_old_after_the_window(self):
-        self.assertEqual(transfers.close_unpaid(self.conn, 4 * DAY, self.settings), 0)
+        self.assertEqual(transfers.close_unpaid(self.conn, 5 * DAY, self.settings), 0)
         # the edge of the window, to the second, where no host sets it: a week
         week = config.load(environment="staging")
         self.assertEqual(transfers.close_unpaid(self.conn, 7 * DAY, week), 0)
         self.assertEqual(transfers.close_unpaid(self.conn, 7 * DAY + 1, week), 1)
         self.setUp()
-        self.assertEqual(transfers.close_unpaid(self.conn, 8 * DAY, self.settings), 1)
+        self.assertEqual(transfers.close_unpaid(self.conn, 5 * DAY + 1, self.settings), 1)
 
     def test_money_in_time_announces_the_payment_once(self):
         self.assertTrue(transfers.funded(self.conn, "J-1", DAY))
