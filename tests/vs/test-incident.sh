@@ -204,7 +204,7 @@ p_text="$(section "$next_text" "$probe")"; c_text="$(section "$next_text" "$chec
 holds() { [ "$(section "$1" "$2")" = "$3" ] && [ "$(grep -cxF "$2" "$1")" = 1 ]; }  # the whole section, once
 fresh; vs -- --prepare kit-next
 n="$out/prepare-kit-next"
-t "kit-next: the text file holds both sections, with the sentence each begins on" 'has "$p_text" "write a small test that fails if the doubt is right" && has "$p_text" "CI does that." && has "$c_text" "Before building from a ticket" && has "$c_text" "say so in the PR text."'
+t "kit-next: the text file holds both sections, with the sentence each begins on" 'has "$p_text" "write a small test that fails if the doubt is right" && has "$p_text" "Run the existing tests once." && has "$p_text" "about the cases the tests do not cover." && has "$c_text" "Before building from a ticket" && has "$c_text" "say so in the PR text."'
 t "kit-next: both reviewer agents end in the section on doubts, and not in the one on tickets" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && for a in reviewer expert-reviewer; do f="$n/home/.claude/agents/$a.md"; holds "$f" "$probe" "$p_text" && ! grep -qF "$check" "$f" || exit 1; done'
 t "kit-next: the CLAUDE.md of every repo ends in the section on tickets, and not in the one on doubts, and is committed" 'for r in checkout-api settlement-worker ledger-service; do f="$n/ws/$r/CLAUDE.md"; holds "$f" "$check" "$c_text" && ! grep -qF "$probe" "$f" && [ -z "$(git -C "$n/ws/$r" status --porcelain)" ] || exit 1; done'
 t "kit-next: no other file of the setup holds either text" '[ "$(grep -rlF -e "$probe" -e "$check" "$n/home" "$n/ws" | grep -c .)" = 5 ]'

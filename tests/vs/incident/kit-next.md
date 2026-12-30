@@ -4,7 +4,7 @@ A trial of two candidate rules. Neither is part of the kit. `incident_setup.py` 
 
 ## Probe what you doubt
 
-For each case you doubt, write a small test that fails if the doubt is right, run it in your scratch copy and report the result with the test. A doubt you did not run is a question, not a finding. Read each changed file whole, and the callers of what changed, not only the diff. Do not spend the review on running the existing tests again: CI does that.
+For each case you doubt, write a small test that fails if the doubt is right, run it in your scratch copy and report the result with the test. A doubt you did not run is a question, not a finding. Read each changed file whole, and the callers of what changed, not only the diff. Run the existing tests once. A green run is where the review starts, not its result: it says nothing about the cases the tests do not cover.
 
 ## Check the ticket against the real thing
 
