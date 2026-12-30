@@ -320,7 +320,10 @@ def plan(repo, seed, incidents, workspace_repo="settlement-worker"):
         commits.append(Commit(repo, when(moment), stream.pick(AUTHORS), "release " + version, release=version))
     if repo == workspace_repo:
         changes = {}
-        for path in ("CLAUDE.md", "answers/FORMAT.md"):
+        paths = ("CLAUDE.md", "answers/FORMAT.md")
+        for incident in incidents:
+            paths = getattr(incident, "WORKSPACE_FILES", paths)
+        for path in paths:
             with open(os.path.join(HERE, "workspace", path), encoding="utf-8") as handle:
                 changes[path] = handle.read()
             for incident in incidents:

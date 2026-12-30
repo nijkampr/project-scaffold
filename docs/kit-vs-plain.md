@@ -1395,7 +1395,7 @@ Beside it, per run: the kit cost 76% more than plain, plain with the rule 38% mo
 
 **The question.** On one feature built from a ticket, does the kit leave fewer defects than plain Claude Code, what does the review step earn, and do two candidate rules earn anything?
 
-**The task.** Task `e` is added in pull request #146. It uses the runner and the invented company of the investigation task, with no fault in the code: the settlement worker has to tick off payouts against bank statements. One session gets five prompts: a plan, the build, getting it ready for prod, the pull request text and one change request. No run with a model had been made on it when this plan was written.
+**The task.** Task `e` was added in pull request #146. It uses the runner and the invented company of the investigation task, with no fault in the code: the settlement worker has to tick off payouts against bank statements. One session gets five prompts: a plan, the build, getting it ready for prod, the pull request text and one change request. No run with a model had been made on it when this plan was written.
 
 The judge checks 21 parts without a model. Their kinds are:
 
@@ -1426,7 +1426,7 @@ The judge checks 21 parts without a model. Their kinds are:
 
 **Measures.**
 
-- **The main measure is defects per run:** the number of the 21 parts that a run fails.
+- **The main measure is defects per run:** the number of the 21 parts that a run fails. The report of a set does not print it: it is read from the `defects` figure in each run's record, and the rules of this plan are applied by hand.
 - **Fully correct runs:** runs with no defect.
 - **Cost:** per run, and per fully correct run, which is all money spent on the counted and invalid runs of a side divided by its fully correct runs. The cost of the reviewers is shown apart, and the cost of helper agents by model.
 - **Time** per run.

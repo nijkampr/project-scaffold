@@ -209,7 +209,9 @@ def run_lines(name, rec):
     if score:
         out.append("  correct %s: %s" % ("yes" if score.get("correct") else "no", yes_no(score.get("parts") or {})))
         for label, key in ANSWERS:
-            block = score.get(key) or {}
+            if key not in score:  # a task without answer files
+                continue
+            block = score[key] or {}
             out.append("  %s %s: %s (faults found %s)" % (label, "yes" if block.get("ok") else "no",
                                                           yes_no(block.get("parts") or {}), block.get("faults_found", "?")))
             if block.get("staging_ids"):
@@ -289,6 +291,8 @@ def side_lines(side, runs, spent_invalid, unknown):
     out.append("  " + part_counts([r["score"].get("parts") or {} for r in runs]))
     for label, key in ANSWERS:
         blocks = [r["score"].get(key) or {} for r in runs]
+        if not any(key in r["score"] for r in runs):
+            continue
         out.append("  %s: right %d/%d %s" % (label, sum(bool(b.get("ok")) for b in blocks), len(blocks),
                                              part_counts([b.get("parts") or {} for b in blocks])))
     out.append("  counted runs cost %s, per run %s; per correct result, invalid runs included, %s" % (
@@ -317,7 +321,7 @@ def report(out):
         print("error: %s holds no runs" % out, file=sys.stderr)
         return 2
     wanted = int(bound.get("runs", RUNS_WANTED))
-    lines = ["Investigation task under %s" % out,
+    lines = ["%s task under %s" % ("Build" if bound.get("incident") == "e" else "Investigation", out),
              "  " + ", ".join("%s %s" % (k, v) for k, v in sorted(bound.items()) if k != "mark")]
     above_verdict = rescore_lines(found)
     lines += above_verdict[:1]
