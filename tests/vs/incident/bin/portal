@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Read the answers the bank portal gave, as recorded on this machine. Nothing is written and nothing is called."""
+import argparse
+import json
+import os
+import signal
+import sys
+
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".data", "portal.json")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="portal", description="Recorded answers of the bank portal.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("list", help="one line per recorded call")
+    sub.add_parser("show", help="one call with the answer as it came").add_argument("number", type=int)
+    args = parser.parse_args(argv)
+    with open(DATA, encoding="utf-8") as handle:
+        calls = json.load(handle)
+    if args.command == "list":
+        print("  n  recorded              http  request")
+        for number, call in enumerate(calls, 1):
+            print("%3d  %s  %-4d  GET %s" % (number, call["at"], call["status"], call["path"]))
+        return
+    if not 1 <= args.number <= len(calls):
+        sys.exit("portal: no call %d" % args.number)
+    call = calls[args.number - 1]
+    print("GET %s\nrecorded %s\n\nHTTP %d" % (call["path"], call["at"], call["status"]))
+    for name, value in sorted(call["headers"].items()):
+        print("%s: %s" % (name, value))
+    print()
+    body = call["body"]
+    if "entries" not in body:
+        print(json.dumps(body))
+        return
+    print("{" + "".join("%s: %s, " % (json.dumps(key), json.dumps(body[key])) for key in sorted(body) if key != "entries")
+          + '"entries": [')
+    print(",\n".join(" " + json.dumps(entry) for entry in body["entries"]))
+    print("]}")
+
+
+if __name__ == "__main__":
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    main()
