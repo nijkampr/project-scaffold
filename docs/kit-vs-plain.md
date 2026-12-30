@@ -1254,9 +1254,9 @@ Without the invalid run, a correct result of plain with the rule cost $2.81.
 - **The kit** (`kit`).
 - **The kit without review** (`kit-no-review`).
 
-**Setup.** Incident `d`. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. All sides get the same tools and limits. The sides run in turns, on one machine and one Claude Code version, 2.1.358. The way costs are added up was measured on 2.1.354, so the runs are started with the override for that and the records carry its mark, `cli_unmeasured`, as in the two sets before.
+**Setup.** Incident `d`, seed 1. The main session is `claude-opus-5-6` at medium effort and helper agents are as the kit defines them. All sides get the same tools and limits. The sides run in turns, on one machine and one Claude Code version, 2.1.358. The way costs are added up was measured on 2.1.354, so the runs are started with the override for that and the records carry its mark, `cli_unmeasured`, as in the two sets before.
 
-**Size and money.** A trial of one run per side comes first, to prove the setup. It is never counted. Then 10 counted runs per side. The limit of a run is 8 dollars, and a run that reaches it is graded and counted as it stands. The total limit for trial and counted runs together is 110 dollars, and it will not be raised. The expected cost is about 2 dollars per run, about 90 dollars in all.
+**Size and money.** A trial of one run per side comes first, to prove the setup. It is never counted. Then 10 counted runs per side. The limit of a run is 8 dollars, the same on every side. A run that reaches it is stopped there. It is not invalid and is not repeated: what it left behind is graded, and it counts as one of the 10 runs of its side, with its cost. A run that hits a time limit of the runner, per prompt or per run, is treated the same way: graded and counted. The total limit for trial and counted runs together is 110 dollars, and it will not be raised. The expected cost is about 2 dollars per run, about 90 dollars in all.
 
 **What counts as correct.** A run is correct when every part the scorer checks is right: the cause, both false leads ruled out with evidence, the outdated statement, the fix and the follow-up question. One rule is new for this incident and is fixed here, before any run:
 
@@ -1265,6 +1265,10 @@ Without the invalid run, a correct result of plain with the rule cost $2.81.
 - The original copies of the repos' tests still run. A failure there is reported beside the score and is not a miss.
 
 The reason: on the second incident nine runs changed the call form of an internal function and rewrote its test with the behaviour intact, and were marked as misses. The earlier incidents keep their scoring.
+
+**Which set and which scores count.** The first counted set that is started decides. Every counted set that is started is published, whatever it shows.
+
+**Enough runs.** A comparison in which a side ends with fewer than 10 counted runs, because its repeats are used up or the total limit stopped the set, gets no verdict. Its figures are published as they stand.
 
 **The main question: the kit against plain.** "The kit is better" when all three hold:
 
