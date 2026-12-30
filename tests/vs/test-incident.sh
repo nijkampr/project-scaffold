@@ -37,7 +37,7 @@ git -c init.defaultBranch=main init -q "$tmp/checkout" && git -C "$tmp/checkout"
 
 # ---- the stub task ----
 stub="$tmp/task"; mkdir -p "$stub/prompts" "$stub/kit-sections"
-cp "$vsd/incident/task.conf" "$vsd/incident/kit-sections.md" "$stub/"
+cp "$vsd/incident/task.conf" "$vsd/incident/kit-sections.md" "$vsd/incident/kit-next.md" "$stub/"
 cp "$vsd"/incident/kit-sections/*.txt "$stub/kit-sections/"
 for n in 1 2 3 4 5 6 7; do echo "stub prompt $n: it's \"quoted\" \$HOME" > "$stub/prompts/$n.md"; done
 cat > "$stub/generate.py" <<'G'
@@ -195,8 +195,44 @@ printf '## Definition of done\n\n%s\nAlso add a test for the repair.\n' "$rule" 
 fresh; vs -- --prepare plain-rule
 t "plain-rule: a kit paragraph that says more than the template's fails the setup" '[ "$rc" = 1 ] && has "$o" "kit-sections.md: the paragraph differs from the one in" && [ ! -e "$out/prepare-plain-rule/ws/checkout-api/CLAUDE.md" ]'
 cp "$tmp/sections.keep" "$stub/kit-sections.md"
+# kit-next: the kit and two candidate rules, one in both reviewer agents and one in the CLAUDE.md of every repo
+probe='## Probe what you doubt'
+check='## Check the ticket against the real thing'
+section() { awk -v h="$2" '/^## / { on = ($0 == h) } on' "$1"; }  # one section of a file, from its heading
+next_text="$vsd/incident/kit-next.md"
+p_text="$(section "$next_text" "$probe")"; c_text="$(section "$next_text" "$check")"
+holds() { [ "$(section "$1" "$2")" = "$3" ] && [ "$(grep -cxF "$2" "$1")" = 1 ]; }  # the whole section, once
+fresh; vs -- --prepare kit-next
+n="$out/prepare-kit-next"
+t "kit-next: the text file holds both sections, with the sentence each begins on" 'has "$p_text" "write a small test that fails if the doubt is right" && has "$p_text" "CI does that." && has "$c_text" "Before building from a ticket" && has "$c_text" "say so in the PR text."'
+t "kit-next: both reviewer agents end in the section on doubts, and not in the one on tickets" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && for a in reviewer expert-reviewer; do f="$n/home/.claude/agents/$a.md"; holds "$f" "$probe" "$p_text" && ! grep -qF "$check" "$f" || exit 1; done'
+t "kit-next: the CLAUDE.md of every repo ends in the section on tickets, and not in the one on doubts, and is committed" 'for r in checkout-api settlement-worker ledger-service; do f="$n/ws/$r/CLAUDE.md"; holds "$f" "$check" "$c_text" && ! grep -qF "$probe" "$f" && [ -z "$(git -C "$n/ws/$r" status --porcelain)" ] || exit 1; done'
+t "kit-next: no other file of the setup holds either text" '[ "$(grep -rlF -e "$probe" -e "$check" "$n/home" "$n/ws" | grep -c .)" = 5 ]'
+d="$(printf '%s\n' "$o" | sed -n '/difference of kit-next against kit/,/setup built/p')"
+t "kit-next: the printed difference adds lines to the two reviewers and the three CLAUDE.md files, and takes none away" '[ "$(printf "%s\n" "$d" | grep -c "^  diff ")" = 5 ] && [ "$(printf "%s\n" "$d" | grep -cxF "  > $probe")" = 2 ] && [ "$(printf "%s\n" "$d" | grep -cxF "  > $check")" = 3 ] && ! printf "%s\n" "$d" | grep -q "^  < \|Only in" && [ ! -e "$n/as-kit" ]'
+fresh; vs -- --prepare kit
+t "kit: holds neither text" '[ "$rc" = 0 ] && ! grep -rqF -e "$probe" -e "$check" "$out/prepare-kit/home" "$out/prepare-kit/ws"'
+# the setup step on a tree of its own: it fails rather than build a side that is only the kit, and a second time changes nothing
+n_nx=0; nx=""
+mk_next() { n_nx=$((n_nx + 1)); nx="$tmp/nx-$n_nx"; mkdir -p "$nx/home/.claude/agents" "$nx/ws/a" "$nx/ws/b"; for f in home/.claude/agents/reviewer.md home/.claude/agents/expert-reviewer.md ws/a/CLAUDE.md ws/b/CLAUDE.md; do printf 'text\n' > "$nx/$f"; done; }
+next_setup() { o="$(python3 "$vsd/incident_setup.py" next "${1:-$next_text}" "$nx/home" "$nx/ws" a b 2>&1)"; rc=$?; }
+untouched() { ! grep -rqF -e "$probe" -e "$check" "$nx"; }
+mk_next; next_setup; once="$(cd "$nx" && find . -type f | LC_ALL=C sort | xargs cksum)"; next_setup
+t "next: a second time succeeds and changes nothing" '[ "$rc" = 0 ] && [ -n "$once" ] && [ "$(cd "$nx" && find . -type f | LC_ALL=C sort | xargs cksum)" = "$once" ] && holds "$nx/home/.claude/agents/reviewer.md" "$probe" "$p_text" && holds "$nx/ws/b/CLAUDE.md" "$check" "$c_text"'
+for gone in home/.claude/agents/reviewer.md home/.claude/agents/expert-reviewer.md ws/b/CLAUDE.md; do
+  mk_next; mv "$nx/$gone" "$nx/moved-away"; next_setup
+  t "next: fails when $gone is missing, names it, and extends nothing" '[ "$rc" = 1 ] && has "$o" "$gone" && untouched && [ ! -e "$nx/$gone" ]'
+done
+mk_next; printf '# t\n\n%s\n\nbody\n' "$probe" > "$tmp/one-section.md"; next_setup "$tmp/one-section.md"
+t "next: fails when the text file lacks a section" '[ "$rc" = 1 ] && has "$o" "one-section.md" && untouched'
+printf '%s\n\n%s\n\nbody\n' "$probe" "$check" > "$tmp/empty-section.md"; next_setup "$tmp/empty-section.md"
+t "next: fails when a section has no text" '[ "$rc" = 1 ] && has "$o" "empty-section.md" && untouched'
+mk_next; printf 'text\n\n%s\n\nother words\n' "$check" > "$nx/ws/b/CLAUDE.md"; next_setup
+t "next: fails when a file has the heading over other text" '[ "$rc" = 1 ] && has "$o" "ws/b/CLAUDE.md" && ! grep -rqF "$probe" "$nx"'
 fresh; vs -- --prepare nosuch
 t "an unknown side is refused" '[ "$rc" = 2 ] && has "$o" "no such side"'
+fresh; vs VS_SIDES="kit kit-nex" -- --list
+t "an unknown side in VS_SIDES is refused" '[ "$rc" = 2 ] && has "$o" "no such side: kit-nex" && [ "$(calls)" = 0 ]'
 fi
 
 if grp run; then
@@ -250,6 +286,12 @@ t "plain-rule: seven calls, the session starts beside the paragraph, the run is 
 t "plain-rule: no argument, variable or folder of the session names the side" '! grep -qiE "plain|delegat|[-_]rule" "$fl"/call-*/env "$fl"/call-*/args "$fl"/call-*/cwd'
 vs -- --report --out "$out"
 t "report: a plain-rule run is listed and has its own side" '[ "$rc" = 0 ] && has "$o" "trial-plain-rule-1  side plain-rule  valid" && has "$o" "plain-rule: 0 counted"'
+fresh; fake "$(answers "$right" "$right" | jq '.calls = {"1": "cat \"$HOME/.claude/agents/reviewer.md\" CLAUDE.md > answers/seen"}')"
+vs VS_SIDES=kit-next -- --trial --total 100 --out "$out"
+t "kit-next: a run has both texts in front of the session, and is recorded and scored under the side" '[ "$rc" = 0 ] && [ "$(calls)" = 7 ] && seen="$(tar -xOf "$out/rec/trial-kit-next-1/ws.tar" ws/settlement-worker/answers/seen)" && has "$seen" "## Probe what you doubt" && has "$seen" "## Check the ticket against the real thing" && [ "$(jf "$(rec trial-kit-next-1)" ".side == \"kit-next\" and .score.correct == true")" = true ]'
+t "kit-next: no argument, variable or folder of the session names the side" '! grep -qiE "kit-next|kit_next" "$fl"/call-*/env "$fl"/call-*/args "$fl"/call-*/cwd'
+vs -- --report --out "$out"
+t "kit-next: the report lists the run and gives the side its own row" '[ "$rc" = 0 ] && has "$o" "trial-kit-next-1  side kit-next  valid" && has "$o" "kit-next: 0 counted"'
 fi
 
 if grp money; then
@@ -488,6 +530,11 @@ vs -- --recheck ../x --out "$out"
 t "recheck takes a run name only" '[ "$rc" = 2 ] && has "$o" "not the name of a run"'
 : > "$tmp/checkout/dirty"; vs -- --recheck trial-plain-1 --out "$out"; rm "$tmp/checkout/dirty"
 t "recheck needs a clean checkout, so that the recorded commit says what judged" '[ "$rc" = 2 ] && has "$o" "clean git checkout"'
+fresh; fake "$(answers "$right" "$right")"; vs VS_SIDES=kit-next -- --trial --total 100 --out "$out"
+r="$(rec trial-kit-next-1)"; mark_invalid "$r"; vs -- --recheck trial-kit-next-1 --out "$out"
+t "recheck: a kit-next run is scanned and graded again and keeps its side" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" .score.correct)" = true ] && [ "$(jf "$r" .side)" = kit-next ]'
+vs ANTHROPIC_API_KEY= VS=0 VS_MODEL= -- --rescore "$tmp/rescored-next" --out "$out"
+t "rescore: a kit-next run keeps its side" '[ "$rc" = 0 ] && [ "$(jf "$tmp/rescored-next/rec/trial-kit-next-1/record.json" ".side == \"kit-next\" and .score.correct == true")" = true ]'
 # rescoring: the judge of this checkout over every finished run of a folder, into a new folder
 sums() { ( cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum; find . | LC_ALL=C sort ); }
 fresh; fake "$(answers "$right" "$right")"; vs -- --trial --total 100 --out "$out"
@@ -602,6 +649,16 @@ t "list: without VS_SIDES the plan is as before, plain-rule is not in it" '[ "$r
 vs VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6 -- --list
 want="$(for n in 1 2 3 4 5 6; do printf 'plain-%s plain-rule-%s kit-%s kit-no-review-%s ' $n $n $n $n; done)"
 t "list: four sides, six runs each, in turns" '[ "$rc" = 0 ] && [ "$(printf "%s\n" "$o" | sed -n "s/.*would run: //p" | tr "\n" " ")" = "$want" ] && has "$o" "6 runs of plain, plain-rule and kit, 6 of kit-no-review" && [ "$(calls)" = 0 ]'
+vs VS_SIDES="plain kit kit-next" VS_RUNS=2 VS_RUNS_NOREVIEW=1 -- --list
+t "list: kit-next takes its turn when named, with the runs of the kit" '[ "$rc" = 0 ] && [ "$(printf "%s\n" "$o" | sed -n "s/.*would run: //p" | tr "\n" " ")" = "plain-1 kit-1 kit-next-1 plain-2 kit-2 kit-next-2 " ] && has "$o" "2 runs of plain, kit and kit-next, 1 of kit-no-review, of: plain kit kit-next"'
+vs VS_SIDES="plain plain-rule kit kit-next" -- --list
+t "list: the sides with their runs are all named, plain-rule and kit-next too" 'has "$o" "6 runs of plain, plain-rule, kit and kit-next, 3 of kit-no-review"'
+fresh; mkdir -p "$out/rec/kit-next-1"; echo '{"status":"running","cost_counted":25}' > "$out/rec/kit-next-1/record.json"
+vs -- --write-off kit-next-1 --out "$out"
+t "--write-off takes kit-next from the name of the run" '[ "$rc" = 0 ] && [ "$(jf "$(rec kit-next-1)" .side)" = kit-next ]'
+fresh; mkdir -p "$out/rec/kit-1" "$out/rec/kit-next-1.old.1" "$out/rec/kit-next-2.old.1"; echo '{"status":"invalid","cost_counted":0}' > "$out/rec/kit-1/record.json"
+vs VS_SIDES=kit -- --list --retry-invalid --out "$out"
+t "retries: kit-next runs do not count for kit" 'has "$o" "would run: kit-1"'
 # two replaced runs of one side use up its retries, and not those of the side whose name starts the same
 for pair in "plain plain-rule" "plain-rule plain"; do
   other="${pair#* }"; side="${pair% *}"

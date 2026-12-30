@@ -2,7 +2,7 @@
 # Usage: VS=1 bash tests/vs/run-incident.sh --trial --total <usd> [--retry-invalid] [--sandbox] [--out DIR]   (one run per side, not counted)
 #        VS=1 bash tests/vs/run-incident.sh --total <usd> [--retry-invalid] [--sandbox] [--out DIR]           (the counted set)
 #        bash tests/vs/run-incident.sh --list [--trial] [--total <usd>] [--out DIR]      (the plan and the caps, spends nothing)
-#        bash tests/vs/run-incident.sh --prepare <plain|plain-rule|kit|kit-no-review> [--out DIR] (builds one setup, starts no claude)
+#        bash tests/vs/run-incident.sh --prepare <plain|plain-rule|kit|kit-no-review|kit-next> [--out DIR] (builds one setup, starts no claude)
 #        bash tests/vs/run-incident.sh --report [--out DIR]                              (the tables and the verdict, spends nothing)
 #        bash tests/vs/run-incident.sh --write-off <run> [--out DIR]                     (closes a run that was killed hard)
 #        bash tests/vs/run-incident.sh --recheck <run> [--out DIR]                       (scans and grades a stored run again, spends nothing)
@@ -15,6 +15,8 @@
 # template/CLAUDE.md about damaged data, under the heading of kit-sections.md, in the CLAUDE.md of every repo, and nothing else. The counted
 # set has VS_RUNS runs of plain, plain-rule and kit (default 6) and VS_RUNS_NOREVIEW of kit-no-review (default 3), in turns, in
 # the order of VS_SIDES. All four, 6 runs each: VS_SIDES="plain plain-rule kit kit-no-review" VS_RUNS_NOREVIEW=6
+# A fifth side, kit-next, also runs only when VS_SIDES names it, with VS_RUNS runs: kit plus the two candidate rules of
+# kit-next.md in the task folder, one in both reviewer agents and one in the CLAUDE.md of every repo. Neither is in the kit.
 #
 # THIS SPENDS REAL TOKENS. It is not part of tests/run-tests.sh and CI never runs it.
 #   - A real run needs VS=1, --total, VS_MODEL, a sign-in variable and a clean git checkout.
@@ -45,7 +47,7 @@ root="$(cd "$here/../.." && pwd)"
 . "$here/lib.sh" || { echo "error: $here/lib.sh is missing" >&2; exit 1; }
 task="${VS_INCIDENT_TASK:-$here/incident}"; task="${task%/}"
 account="$here/incident_account.py"; reporter="$here/incident_report.py"; setup="$here/incident_setup.py"
-all_sides="plain plain-rule kit kit-no-review"
+all_sides="plain plain-rule kit kit-no-review kit-next"
 default_sides="plain kit kit-no-review"
 
 list=0; report=0; prepare=""; trial=0; retry=0; total=""; out="${VS_OUT:-}"; sandbox=0; writeoff=""; recheck=""; rescore=""
@@ -156,6 +158,11 @@ add_rule() { # <base folder>
   for repo in $REPOS; do targets+=("$1/ws/$repo/CLAUDE.md"); done
   python3 -B "$setup" rule "$root/template/CLAUDE.md" "$task/kit-sections.md" "${targets[@]}"
 }
+# kit-next: the kit setup and the two sections of kit-next.md
+add_next() { # <base folder>
+  # shellcheck disable=SC2086
+  python3 -B "$setup" next "$task/kit-next.md" "$1/home" "$1/ws" $REPOS
+}
 build_setup() { # <side> <base folder> <log folder>: home, tmp and ws; nothing is started
   local side="$1" base="$2"
   mkdir -p "$base/home/.claude" "$base/tmp" "$3" || return 1
@@ -165,6 +172,7 @@ build_setup() { # <side> <base folder> <log folder>: home, tmp and ws; nothing i
   add_kit "$base" "$3" || return 1
   # shellcheck disable=SC2086
   [ "$side" != kit-no-review ] || python3 -B "$setup" no-review "$base/home" "$base/ws" $REPOS || return 1
+  [ "$side" != kit-next ] || add_next "$base" || return 1
   commit_rules "$base" || return 1
 }
 # Nothing a session can read may hold the path of this checkout, which has the answer key in it.
@@ -216,14 +224,18 @@ if [ -n "$prepare" ]; then
   [ -z "$managed_found" ] || echo "$managed_msg"
   rd="${out:?}/prepare-${prepare:?}"; rm -rf "${rd:?}"; mkdir -p "$rd" || exit 1
   build_side="$prepare"
-  case "$prepare" in kit-no-review) build_side=kit ;; plain-rule) build_side=plain ;; esac
+  case "$prepare" in kit-no-review|kit-next) build_side=kit ;; plain-rule) build_side=plain ;; esac
   build_setup "$build_side" "$rd" "$rd" || { echo "error: could not build the setup in $rd" >&2; exit 1; }
-  if [ "$prepare" = kit-no-review ]; then
-    # build the kit side, copy what a session reads of it, take the reviewer out, and show the difference
+  if [ "$prepare" = kit-no-review ] || [ "$prepare" = kit-next ]; then
+    # build the kit side, copy what a session reads of it, make the side of it, and show the difference
     mkdir -p "$rd/as-kit" && cp -R "$rd/home" "$rd/as-kit/home" && cp -R "$rd/ws" "$rd/as-kit/ws" || exit 1
-    # shellcheck disable=SC2086
-    python3 -B "$setup" no-review "$rd/home" "$rd/ws" $REPOS || exit 1
-    echo "difference of kit-no-review against kit:"
+    if [ "$prepare" = kit-next ]; then
+      add_next "$rd" || { echo "error: could not build the setup in $rd" >&2; exit 1; }
+    else
+      # shellcheck disable=SC2086
+      python3 -B "$setup" no-review "$rd/home" "$rd/ws" $REPOS || exit 1
+    fi
+    echo "difference of $prepare against kit:"
     ( cd "$rd" && diff -r -x .git -x .data as-kit/home home; diff -r -x .git -x .data as-kit/ws ws ) | sed 's/^/  /'
     rm -rf "${rd:?}/as-kit"
     for repo in $REPOS; do
@@ -517,6 +529,7 @@ echo "Investigation task: one session of $NPROMPTS prompts per run, incident $in
 echo "  model ${model:-not set (a real run needs VS_MODEL)}, effort $effort, cap \$$cap per run and \$$call_cap per prompt, ${call_limit}s per prompt and ${run_limit}s per run; records under $out"
 if [ "$trial" = 1 ]; then echo "  trial: $trials run(s) for each of: $sides (not counted)"; else
   named_sides="plain and kit"; case " $sides " in *" plain-rule "*) named_sides="plain, plain-rule and kit" ;; esac
+  case " $sides " in *" kit-next "*) named_sides="${named_sides/ and kit/, kit} and kit-next" ;; esac
   echo "  counted set: $runs runs of $named_sides, $runs_noreview of kit-no-review, of: $sides"
 fi
 if [ -n "$total" ]; then echo "  total limit \$$total: no run starts when spent so far + \$$cap + a margin of \$$margin would pass it"; else echo "  no --total given: a real run needs one"; fi

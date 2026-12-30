@@ -265,6 +265,28 @@ class Report(unittest.TestCase):
         self.add("kit-1", run("kit", 5, True))
         self.assertNotIn("plain-rule", self.text()[1])
 
+    def test_a_kit_next_run_has_a_side_of_its_own_with_its_reviewers_and_the_verdict_leaves_it_out(self):
+        agents = {"a1 | reviewer | claude-sonnet-5": {"cost": 1.5}}
+        self.add("plain-1", run("plain", 3, False))
+        self.add("kit-1", run("kit", 5, True))
+        self.add("kit-next-1", dict(run("kit-next", 4, True), computed_within_5pct=True, by_agent=agents))
+        code, text = self.text()
+        self.assertEqual(code, 0)
+        self.assertIn("kit: 1 counted, 1 correct", text)
+        row = text.split("kit-next: 1 counted, 1 correct")[1].split("The rule,")[0]
+        self.assertIn("counted runs cost $4.00", row)
+        self.assertIn("by agent type and model: reviewer | claude-sonnet-5 $1.50", row)
+        self.assertIn("counted runs are plain 1 and kit 1", text)
+
+    def test_a_folder_without_kit_next_runs_does_not_name_the_side(self):
+        self.add("plain-1", run("plain", 3, True))
+        self.add("kit-1", run("kit", 5, True))
+        self.assertNotIn("kit-next", self.text()[1])
+
+    def test_a_rescored_folder_counts_the_first_scores_of_kit_next(self):
+        self.add("kit-next-1", dict(run("kit-next", 3, True), rescored={"commit": "b" * 40, "was_correct": True}))
+        self.assertIn("correct as first scored: kit-next 1 of 1", self.text()[1])
+
     def test_invalid_runs_of_a_side_raise_its_cost_per_correct_result_in_the_verdict(self):
         for n in range(1, 7):
             self.add("plain-%d" % n, run("plain", 10 + n * 0.001, True))
