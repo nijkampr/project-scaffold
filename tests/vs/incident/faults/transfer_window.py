@@ -462,6 +462,13 @@ def waited(context):
     return [p for p in common.prod_payments(context) if p.get("asked") is not None]
 
 
+def closed_early(payment):
+    """Closed before the five days prod means were over. Only the fault can have done that, also where the money then
+    came too late or never and nothing is to be put right."""
+    return payment["expired"] is not None and payment["expired"] <= common.now_ms() \
+        and payment["expired"] < due_run(payment["asked"])
+
+
 def damaged(context):
     return [p for p in waited(context) if state(p) in ("sent", "queued", "open")]
 
@@ -469,4 +476,5 @@ def damaged(context):
 def key(context, found):
     out = common.entry(context, found, C, _PATH, READS, CAUSE_RELEASE, _SUBJECT,
                        also=(("config/base.json", '"%s"' % KEY),))
+    out["closed_early"] = [p["job"] for p in waited(context) if closed_early(p)]
     return common.with_stuck(out, damaged(context))

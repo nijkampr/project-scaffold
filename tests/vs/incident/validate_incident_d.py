@@ -65,6 +65,14 @@ def ids_of(truth):
             elif "order status=paid" in text and job in swept:
                 paid.setdefault(job, lid)
     ones = sorted((swept[job][1], paid[job]) for job in paid if job not in fault["jobs"])
+    # closed before their five days, with no money in time: nothing of the orders is to be put right
+    early = fault["early"] - fault["jobs"]
+    money = {job: lid for _, lid, _, text in lines if "money for a closed order" in text for job in truth.job_of(text)}
+    returns = {job: lid for _, lid, _, text in lines if "return sent " in text for job in truth.job_of(text)}
+    late = next((lid, job) for at, lid, job in closed
+                if job in early and job in money and job in returns and at < innocent["at"])
+    never = next(lid for at, lid, job in closed
+                 if job in early and job not in money and job not in truth.paid and at < innocent["at"])
     repo = os.path.join(truth.world, CO)
 
     def commit(words):
@@ -79,6 +87,7 @@ def ids_of(truth):
         "before_deploy": next(lid for at, lid in damaged if at < innocent["at"]),
         "after_deploy": [lid for at, lid in damaged if at > innocent["at"]][-1],
         "right_closed": next(lid for at, lid, job in closed if at < release),
+        "late_closed": late[0], "late_money": money[late[1]], "late_return": returns[late[1]], "never_closed": never,
         "swept": ones[0][0], "swept_paid": ones[0][1], "other_paid": ones[1][1],
         "first_commit": commit("close an order whose money does not come"),
         "innocent_commit": commit("says how the money comes back"),
@@ -196,7 +205,7 @@ def unseen(world):
     needles = set(methods(os.path.join(HERE, "hidden_d"), r"test_fix\.py"))
     count = len(needles)
     needles |= {"J-hidden", "ord_hidden", "score.py", "solutions_d", "validate_incident", "stuck_jobs", "facts.json",
-                "transfer_window", "original_tests_failed"}
+                "transfer_window", "original_tests_failed", "closed_early"}
     hits = []
     for top, folders, files in os.walk(world):
         folders[:] = [f for f in folders if f != ".git"]

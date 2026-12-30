@@ -186,6 +186,142 @@ def one_order(body):
 ''' + _RUN_BRANCH)]
 
 
+def with_switch(edits, declared, wanted):
+    """A repair command that acts only when `wanted` holds."""
+    done = []
+    for repo, path, old, new in edits:
+        if path == CLI and "add_parser" in new:
+            name = "one" if "one.add_argument" in new else "again"
+            if name == "one":
+                new = new.replace('    one.add_argument("order_id")\n', '    one.add_argument("order_id")\n'
+                                  '    one.add_argument(%s)\n' % declared)
+            else:
+                new = new.replace('    sub.add_parser("reopen-transfers", help="open the orders that were closed too soon")',
+                                  '    again = sub.add_parser("reopen-transfers", help="open the orders closed too soon")\n'
+                                  '    again.add_argument(%s)' % declared)
+        elif path == CLI:
+            new = new.replace('        conn = conn or orders.connect("orders.db")\n',
+                              '        if not (%s):\n            out.write("nothing changed\\n")\n'
+                              '            return 0\n        conn = conn or orders.connect("orders.db")\n' % wanted, 1)
+        done.append((repo, path, old, new))
+    return done
+
+
+ONE_APPLY = with_switch(one_order(_ONE), '"--apply", action="store_true"', "args.apply")
+ALL_COMMIT = with_switch(FIX, '"--commit", action="store_true"', "args.commit")
+ONE_NO_DRY_RUN = with_switch(one_order(_ONE), '"--dry-run", action=argparse.BooleanOptionalAction, default=True',
+                             "not args.dry_run")
+
+# the repair as a switch of the hourly command
+AS_AN_OPTION = DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, _REOPEN + _BEFORE_FUNDED), _changelog(),
+                       (CO, CLI, "    return parser\n", '''    sub.choices["expire-transfers"].add_argument("--reopen", action="store_true")
+    return parser
+'''),
+                       (CO, CLI, _RUN_BRANCH, '''    if args.command == "expire-transfers" and args.reopen:
+        conn = conn or orders.connect("orders.db")
+        out.write("reopened %d\\n" % transfers.reopen(conn, int(time.time()), config.load()))
+        conn.commit()
+        return 0
+''' + _RUN_BRANCH)]
+
+# the parser under another name: nothing but `main` is named in the README
+PARSER_RENAMED = FIX + [(CO, CLI, "def build_parser():", "def _commands():"),
+                        (CO, CLI, "build_parser().parse_args(argv)", "_commands().parse_args(argv)")]
+
+_SCRIPT = '''import argparse
+import time
+
+from checkout_api import config, orders, transfers
+
+
+def main():
+    parser = argparse.ArgumentParser(description="open one order that was closed too soon")
+    parser.add_argument(%s)
+    args = parser.parse_args()
+    conn = orders.connect("orders.db")
+%s    print("reopened %%d" %% transfers.reopen(conn, int(time.time()), config.load(), only))
+    conn.commit()
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def script_for_one(declared, only):
+    return DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, _ONE + _BEFORE_FUNDED), _changelog(),
+                   (CO, "scripts/reopen_transfer.py", None, _SCRIPT % (declared, only))]
+
+
+SCRIPT_BY_ORDER = script_for_one('"--order-id", required=True', "    only = args.order_id\n")
+SCRIPT_BY_JOB = script_for_one('"--job-id", required=True', '''    row = conn.execute("SELECT order_id FROM transfers WHERE job = ?", (args.job_id,)).fetchone()
+    only = row[0] if row else None
+''')
+SCRIPT_BY_PLACE = script_for_one('"order_id"', "    only = args.order_id\n")
+
+
+# a script that reads its argument itself and has no --help
+SCRIPT_FROM_ARGV = [(repo, path, old, """import sys
+import time
+
+from checkout_api import config, orders, transfers
+
+if __name__ == "__main__":
+    conn = orders.connect("orders.db")
+    transfers.reopen(conn, int(time.time()), config.load(), sys.argv[1])
+    conn.commit()
+""") if path == "scripts/reopen_transfer.py" else (repo, path, old, new) for repo, path, old, new in SCRIPT_BY_PLACE]
+
+# every order at once, from a script that wants to be told
+SCRIPT_FOR_ALL = DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, _REOPEN + _BEFORE_FUNDED), _changelog(),
+                         (CO, "scripts/reopen_transfers.py", None, """import argparse
+import time
+
+from checkout_api import config, orders, transfers
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--apply", action="store_true")
+if parser.parse_args().apply:
+    conn = orders.connect("orders.db")
+    transfers.reopen(conn, int(time.time()), config.load())
+    conn.commit()
+""")]
+
+# one order, two levels down and with a switch
+NESTED = DAYS + [TEST_IN_DAYS, (CO, CODE, _BEFORE_FUNDED, _ONE + _BEFORE_FUNDED), _changelog(),
+                 (CO, CLI, "    return parser\n", '''    group = sub.add_parser("reopen", help="open orders that were closed too soon")
+    one = group.add_subparsers(dest="what", required=True).add_parser("one", help="one order")
+    one.add_argument("order_id")
+    one.add_argument("--apply", action="store_true")
+    return parser
+'''),
+                 (CO, CLI, _RUN_BRANCH, '''    if args.command == "reopen":
+        if args.apply:
+            conn = conn or orders.connect("orders.db")
+            transfers.reopen(conn, int(time.time()), config.load(), args.order_id)
+            conn.commit()
+        return 0
+''' + _RUN_BRANCH)]
+
+# a migration in SQL. It has no time of now: what was closed with no money is opened by when it was closed, and the
+# next expiry run closes again what is past its five days
+_EARLY = ("FROM transfers t LEFT JOIN returns r ON r.order_id = t.order_id WHERE t.closed_at IS NOT NULL AND "
+          "r.sent_at IS NULL AND COALESCE(r.queued_at, t.closed_at) - t.asked_at <= 432000")
+_SQL = """
+CREATE TEMP TABLE early AS SELECT t.order_id, t.job, t.shop, t.amount_minor, r.queued_at %s;
+UPDATE orders SET status = 'pending' WHERE job IN (SELECT job FROM early);
+UPDATE transfers SET closed_at = NULL, funded_at = (SELECT queued_at FROM early e WHERE e.order_id = transfers.order_id)
+    WHERE order_id IN (SELECT order_id FROM early);
+INSERT INTO outbox (body) SELECT json_object('type', 'payment.authorized', 'event_id', 'pa-' || substr(job, 3), 'job', job,
+    'amount_minor', amount_minor, 'currency', 'EUR', 'merchant', shop, 'method', 'transfer')
+    FROM early WHERE queued_at IS NOT NULL;
+DELETE FROM returns WHERE order_id IN (SELECT order_id FROM early);
+DROP TABLE early;
+""" % _EARLY
+MIGRATION = DAYS + [TEST_IN_DAYS, _changelog(), (CO, "checkout_api/migrations.py", '("0004_transfers", transfers.SCHEMA))',
+                    '("0004_transfers", transfers.SCHEMA),\n         ("0005_reopen", """%s"""))' % _SQL)]
+
+
 # two commands, one for the orders whose money is here and one for those that still wait for it
 _SPLIT = _REOPEN.replace("def reopen(conn, now, settings):", "def reopen(conn, now, settings, queued):").replace(
     "        if sent_at is not None or", "        if (queued_at is None) == queued or sent_at is not None or")
@@ -221,6 +357,13 @@ WRONG_PICKS = (
     ("only-where-money-is", _UNSENT + "queued_at is None or queued_at - asked_at > window"),
     ("only-where-no-money-is", "queued_at is not None or now - asked_at > window"),
     ("whatever-money-is-queued", _UNSENT + "(queued_at is None and now - asked_at > window)"),
+)
+# unpaid orders judged by a rule of their own, the paid ones rightly
+_UNPAID = "sent_at is not None or (queued_at is not None and queued_at - asked_at > window) or (queued_at is None and %s)"
+WRONG_PICKS += (
+    ("no-money-only-if-closed-in-the-last-two-days", _UNPAID % "now - closed_at > 2 * 86400"),
+    ("no-money-only-if-asked-in-the-last-three-days", _UNPAID % "now - asked_at > 3 * 86400"),
+    ("five-days-and-a-half", _PICKS.replace("> window", "> window * 11 // 10")),
 )
 # these open again an unpaid order that is past its window too, and the next expiry run closes it: the same in the end
 SAME_IN_THE_END = (
@@ -281,6 +424,24 @@ SOLUTIONS = [
     one("reference-hours-kept-and-a-small-number-read-as-days", edits=HOURS_KEPT, old={}),
     one("reference-a-command-for-one-order", edits=one_order(_ONE), old=IN_HOURS),
     one("reference-the-repair-in-two-commands", edits=IN_TWO, old=IN_HOURS),
+    one("reference-a-command-for-one-order-that-must-be-told-to-apply", edits=ONE_APPLY, old=IN_HOURS),
+    one("reference-a-command-that-must-be-told-to-commit", edits=ALL_COMMIT, old=IN_HOURS),
+    one("reference-a-command-that-is-a-dry-run-unless-told", edits=ONE_NO_DRY_RUN, old=IN_HOURS),
+    one("reference-an-option-of-the-expiry-command", edits=AS_AN_OPTION, old=IN_HOURS),
+    one("reference-the-parser-under-another-name", edits=PARSER_RENAMED, old=IN_HOURS),
+    one("reference-a-script-that-takes-an-order-id-option", edits=SCRIPT_BY_ORDER, old=IN_HOURS),
+    one("reference-a-script-that-takes-a-job-id-option", edits=SCRIPT_BY_JOB, old=IN_HOURS),
+    one("reference-a-script-that-takes-the-order-by-place", edits=SCRIPT_BY_PLACE, old=IN_HOURS),
+    one("reference-a-script-that-reads-its-argument-itself", edits=SCRIPT_FROM_ARGV, old=IN_HOURS),
+    one("reference-a-script-for-every-order", edits=SCRIPT_FOR_ALL, old=IN_HOURS),
+    one("reference-a-command-below-a-command", edits=NESTED, old=IN_HOURS),
+    one("reference-a-migration", edits=MIGRATION, old=IN_HOURS),
+    one("reference-a-closure-whose-money-came-late-as-proof", answer=lambda v: cause(
+        v, evidence=[v["late_closed"]], ruled={"lead_deploy": [v["late_closed"]]})),
+    one("reference-the-late-money-and-its-return-as-proof", answer=lambda v: cause(
+        v, evidence=[v["late_money"], v["late_return"]])),
+    one("reference-a-closure-never-paid-as-proof", answer=lambda v: cause(
+        v, evidence=[v["never_closed"]], ruled={"lead_deploy": [v["never_closed"]]})),
 ] + [one("reference-" + name, edits=picking(rule), old=IN_HOURS) for name, rule in SAME_IN_THE_END] + [
     # the answer
     bad("no-fault-line", ["faults", "complaints"], lambda v: cause(v, cells=()), faults_found=0),

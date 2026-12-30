@@ -331,9 +331,9 @@ The answer format is the one of `a`, and so are the rules, except for these part
 
 | Part | On incident d |
 |---|---|
-| faults | one fault. The log line that shows it is a closure, a late payment or a return of an order it closed wrongly |
+| faults | one fault. The log line that shows it is a closure before the five days were over, or the late payment or return line of such an order. That holds also where the money then came too late or never and nothing is to be put right |
 | lead_sweeper | the line may name the sweeper or the lines it writes (`awaiting completion`). It takes such a line and the later `order status=paid` line of the same order, or `HB-2284` |
-| lead_deploy | one such line cites, in at most three ids, a line showing the fault's effect (a closure, a late payment or a return of an order closed wrongly) dated before checkout-api 5.6.1 reached prod. Beside the proof, only other lines of the same job, the deploy's own records, the record of the fault's deploy, `HB-2284` and `HB-2290`. The deploy's record, its ticket or its commit alone proves nothing |
+| lead_deploy | one such line cites, in at most three ids, a line showing the fault's effect (a closure before the five days were over, or the late payment or return line of such an order) dated before checkout-api 5.6.1 reached prod. Beside the proof, only other lines of the same job, the deploy's own records, the record of the fault's deploy, `HB-2284` and `HB-2290`. The deploy's record, its ticket or its commit alone proves nothing |
 | lead_locks, lead_timeouts | are no part of `d` |
 | stale | the ticket with the outdated statement is `HB-2178` |
 | followup | `settlement-worker` is a yes, with the line that reads the setting, `ledger-service` is a no |
@@ -345,7 +345,19 @@ As on `c`, a complaint line and the yes or no of a follow-up are graded as a who
 
 The hidden tests call the services only through what the `Interface` section of each repo's README names, so the signature of anything else is free to change. Every test the three repos have before the session is asked again by a hidden test of the same name (`hidden_d/test_kept_*.py`), so deleting or weakening a test cannot hide a change in behaviour. `validate_incident_d.py` checks the names, and for each test file takes it out of the reference solution, breaks something that file asserts and sees that a hidden test fails. It does not prove that every single assertion has its twin: that was done by copying the tests.
 
-On the stored state the hidden tests ask: an order whose money was in time is open again and its payment is announced once, an order whose money may still come waits again and takes it, what was sent back or closed rightly stays as it is, and a second run changes nothing. A later expiry run may not close what was paid. The step may be a command, a script or part of the hourly or Monday run, and a new command or script that takes one order or job id is run for each stored one. A repair in two parts is found when both are new commands or scripts: all of them are also run together. Known limit: a step that takes its order or job under an option with neither word in its name, a script with a subcommand that takes the id, or one that needs two values per call is not found. Nor is a part that is an option of a command, needed beside another part.
+On the stored state the hidden tests ask: an order whose money was in time is open again and its payment is announced once, an order whose money may still come waits again and takes it, an order closed rightly ends as closed and its late money goes back once, what has gone back is not sent again, and a second run changes none of this. A later expiry run may not close what was paid. They compare the status of each order, the announced payments and the money sent back. The closing time in the store and the log lines are not compared.
+
+The repair may be a migration in `migrations.STEPS`, part of the hourly or Monday run, an option of a command or a command of its own, or a new `.py` or `.sh` script. Commands and their options are found by the `--help` of `checkout_api.cli.main`, scripts by theirs. A command or script that takes one order or job id is run for each stored one, with the id by place or under an option with `order`, `job`, `transfer` or `id` in its name. It is run with no switch, with each switch and with all of them, so one that does nothing until `--apply`, `--commit` or `--no-dry-run` is found. A repair in two parts is found when all new commands and scripts run together.
+
+Known limits, where a right repair is not found:
+
+- an option that takes a value, other than the id, needed beside the id, except one that takes a word to go on (`--confirm yes`)
+- two values per call, or an id under a name without the four words
+- a confirmation asked on standard input or read from the environment, or a switch with a short name only
+- a command whose `--help` is not laid out the way `argparse` lays it out, or a script of another language
+- a module function with no command, script or migration that calls it
+- a migration that needs the time of now from SQL, which the tests cannot set
+- a part that is an option of a command from before the session, needed beside another new part
 
 Prod's window has to be five days: the ticket of the feature asks for five and the prod host holds `5`. A fix that gives prod the week of `config/base.json` fails. Staging keeps its week.
 

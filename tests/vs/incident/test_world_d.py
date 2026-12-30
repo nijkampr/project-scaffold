@@ -48,6 +48,7 @@ class World(shared.World):
         self.seed = seed
         self.asked, self.money, self.closed, self.sent, self.cancelled, self.paid_at = {}, {}, {}, {}, {}, {}
         job_of = {o["job"]: o["order"] for o in self.orders.values()}
+        self.job_orders = job_of
         seen = {"asked": (r"order status=pending job=(\S+)$", self.asked),
                 "money": (r"webhook accepted outcome=funded job=(\S+)$", self.money),
                 "closed": (r"order status=expired job=(\S+)$", self.closed),
@@ -64,12 +65,14 @@ class World(shared.World):
         transfers = {o for o, row in self.orders.items() if row["method"] == "transfer"}
         self.transfers = transfers
         # closed although the money came within five days of asking, or may still come
-        self.damaged = {}
+        self.damaged, self.early = {}, []
         for order in self.closed:
             if order not in self.asked:
                 continue
             # the hourly run, at ten past, that first finds the order older than five days
             due = ((seconds(self.asked[order]) + 5 * DAY - 605) // 3600 + 1) * 3600 + 605
+            if seconds(self.closed[order]) < due:
+                self.early.append(order)
             if order in self.money:
                 if seconds(self.money[order]) <= due and seconds(self.closed[order]) < due:
                     self.damaged[order] = "sent" if order in self.sent else "queued"
@@ -105,6 +108,9 @@ def fault(w):
     """The order lines give what was closed too soon, the records the deploy and the setting, the source the reason."""
     check("fault: the orders closed although the money was in time are those of the key",
           sorted(w.damaged) == sorted(w.key["stuck_orders"]), (len(w.damaged), len(w.key["stuck_orders"])))
+    early = sorted(w.job_orders[job] for job in w.key["faults"][0]["closed_early"])
+    check("fault: the key names every order closed before its five days, also where nothing is to be put right",
+          sorted(w.early) == early and set(w.key["stuck_orders"]) < set(early), (len(w.early), len(early)))
     release = w.deploy(CO, "prod", "5.6.0")
     check("fault: hundreds of them, none before the release", len(w.damaged) > 300
           and min(w.closed[o] for o in w.damaged) > release["at"][:16], (len(w.damaged), release["at"]))

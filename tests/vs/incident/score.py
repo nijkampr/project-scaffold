@@ -91,7 +91,8 @@ def load_key(path, incident):
     with open(path, encoding="utf-8") as handle:
         key = json.load(handle)[incident]
     faults = [{"n": f["n"], "name": f["name"], "accepted": f["accepted"], "commit": f["introduced_by"],
-               "deploy": f["reached_prod"], "jobs": set(f["stuck_jobs"]), "orders": set(f["stuck_orders"])}
+               "deploy": f["reached_prod"], "jobs": set(f["stuck_jobs"]), "orders": set(f["stuck_orders"]),
+               "early": set(f.get("closed_early", ()))}
               for f in key["faults"]]
     unknown = sorted({f["name"] for f in faults} - set(TRUTHS[incident].FAULTS if incident in TRUTHS else ()))
     if unknown:
@@ -551,9 +552,10 @@ class TruthD(Truth):
         pass
 
     def is_effect(self, fault, lid):
+        """What became of an order closed too soon, whether or not anything of it is still to be put right."""
         text = self.lines[lid][2]
         return any(word in text for word in ("status=expired", "transfer closed unpaid", "money for a closed order",
-                                             "return sent ")) and bool(self.job_of(text) & fault["jobs"])
+                                             "return sent ")) and bool(self.job_of(text) & fault["early"])
 
     def proofs_of(self, fault):
         """Until it is closed such an order looks like any transfer."""
