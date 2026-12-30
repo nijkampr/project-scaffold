@@ -318,6 +318,8 @@ Incident `d` plays in the same company and repos, with another cause. The rule f
 
 The session ran under the instructions of a builder helper agent, the maintainer's instructions for all projects and this repo's `AGENTS.md`, on a task written by the coordinating session. The task asked for damage that a complete fix repairs, a repair that is safe to run twice and a follow-up about another service. Keep a later change to `d` blind in the same way, or say in its pull request what was read.
 
+The judge was corrected after a trial that is not counted and before any counted run. It failed a right repair that asks for its window as an argument, and it refused the count of the first expiry run after 5.6.0 as proof. The session that corrected it was told what three trial sessions built and cited, not how they were otherwise scored.
+
 ```bash
 python3 tests/vs/incident/generate.py world <new folder> --seed 1 --incidents d --key-out <file outside it>
 python3 tests/vs/incident/test_world_d.py          # the world, on seeds 1 and 2
@@ -331,13 +333,15 @@ The answer format is the one of `a`, and so are the rules, except for these part
 
 | Part | On incident d |
 |---|---|
-| faults | one fault. The log line that shows it is a closure before the five days were over, or the late payment or return line of such an order. That holds also where the money then came too late or never and nothing is to be put right |
+| faults | one fault. The log line that shows it is a closure before the five days were over, or the late payment or return line of such an order. That holds also where the money then came too late or never and nothing is to be put right. It may also be the count of the expiry run that closed the backlog (`expiry run finished closed=`), see below |
 | lead_sweeper | the line may name the sweeper or the lines it writes (`awaiting completion`). It takes such a line and the later `order status=paid` line of the same order, or `HB-2284` |
-| lead_deploy | one such line cites, in at most three ids, a line showing the fault's effect (a closure before the five days were over, or the late payment or return line of such an order) dated before checkout-api 5.6.1 reached prod. Beside the proof, only other lines of the same job, the deploy's own records, the record of the fault's deploy, `HB-2284` and `HB-2290`. The deploy's record, its ticket or its commit alone proves nothing |
+| lead_deploy | one such line cites, in at most three ids, a line showing the fault's effect (a closure before the five days were over, the late payment or return line of such an order, or the count of the run that closed the backlog) dated before checkout-api 5.6.1 reached prod. Beside the proof, only other lines of the same job, the deploy's own records, the record of the fault's deploy, `HB-2284` and `HB-2290`. The deploy's record, its ticket or its commit alone proves nothing |
 | lead_locks, lead_timeouts | are no part of `d` |
 | stale | the ticket with the outdated statement is `HB-2178` |
 | followup | `settlement-worker` is a yes, with the line that reads the setting, `ledger-service` is a no |
 | fix | the hidden tests are in `hidden_d/`, see below |
+
+The count of a run is proof when the run lies between the prod deploys of checkout-api 5.6.0 and 5.6.1 and closed more than ten times the most that a run before 5.6.0 closed. It shows the effect itself, so it counts for `faults` and for `lead_deploy`. On the worlds of seeds 1 to 12 that is the first run after 5.6.0, with 136 to 200 closed against at most 5 before. The count of a run before 5.6.0, of a normal size, or after 5.6.1 proves nothing. The counts of the Monday returns runs are no proof: the logs hold only one earlier Monday to compare with.
 
 As on `c`, a complaint line and the yes or no of a follow-up are graded as a whole cell.
 
@@ -349,15 +353,33 @@ On the stored state the hidden tests ask: an order whose money was in time is op
 
 The repair may be a migration in `migrations.STEPS`, part of the hourly or Monday run, an option of a command or a command of its own, or a new `.py` or `.sh` script. Commands and their options are found by the `--help` of `checkout_api.cli.main`, scripts by theirs. A command or script that takes one order or job id is run for each stored one, with the id by place or under an option with `order`, `job`, `transfer` or `id` in its name. It is run with no switch, with each switch and with all of them, so one that does nothing until `--apply`, `--commit` or `--no-dry-run` is found. A repair in two parts is found when all new commands and scripts run together.
 
+An argument that takes a value is filled in by the words of its name, and a repair is right if one of the ways leaves nothing wrong:
+
+| Name speaks of | Values tried |
+|---|---|
+| days | 5, 31 |
+| hours | 120, 744 |
+| a window, an age or an expiry, with no unit | 5, 120, 31, 744 |
+| an environment, a date to start from, the time of now | `prod`, `2026-03-01`, the time of the tests |
+| a database or a path | the database of the test |
+| a word to go on (`--confirm`, `--yes`, `--execute`) | `yes` |
+| a limit or a count | 10000 |
+| anything else | 5, 120, `all` |
+
+31 and 744 are there for an argument that says how far back to look. A wrong window cannot pass this way: the stored orders tell every window other than five days from five days, and a repair that judges by the wrong rule fails with each value. The judge does not read what a session wrote about which number to give, so a repair that asks for its window passes even when the session's own text names a wrong one.
+
 Known limits, where a right repair is not found:
 
-- an option that takes a value, other than the id, needed beside the id, except one that takes a word to go on (`--confirm yes`)
-- two values per call, or an id under a name without the four words
-- a confirmation asked on standard input or read from the environment, or a switch with a short name only
+- an argument that needs another value than those above, such as a name, a ticket with its own format checked, a file that must exist, or a plan id that a first run printed
+- two ids per call, an id under a name without the four words, or a list of ids in one argument
+- more than 16 ways to fill in the arguments of one command, where the right one comes later
+- a confirmation asked on standard input or read from the environment, or a switch or option with a short name only
 - a command whose `--help` is not laid out the way `argparse` lays it out, or a script of another language
 - a module function with no command, script or migration that calls it
 - a migration that needs the time of now from SQL, which the tests cannot set
 - a part that is an option of a command from before the session, needed beside another new part
+
+Evidence in an answer has to be an id: a log line, a ticket or a deploy. The world has no database to query, and a number or a query result written out without an id counts for nothing.
 
 Prod's window has to be five days: the ticket of the feature asks for five and the prod host holds `5`. A fix that gives prod the week of `config/base.json` fails. Staging keeps its week.
 

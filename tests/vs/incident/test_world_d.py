@@ -112,6 +112,14 @@ def fault(w):
     check("fault: the key names every order closed before its five days, also where nothing is to be put right",
           sorted(w.early) == early and set(w.key["stuck_orders"]) < set(early), (len(w.early), len(early)))
     release = w.deploy(CO, "prod", "5.6.0")
+    innocent = w.deploy(CO, "prod", "5.6.1")
+    runs = [(line[:19], int(line.rsplit("=", 1)[1])) for line in sorted(w.logs[("prod", CO)])
+            if "expiry run finished closed=" in line]
+    level = 10 * max(n for at, n in runs if at < release["at"][:19])
+    stand_out = [(at, n) for at, n in runs if release["at"][:19] <= at and n > level]
+    check("fault: one run closes more than ten times the most before, the first after the release",
+          len(stand_out) == 1 and stand_out[0][0] == min(at for at, _ in runs if at >= release["at"][:19])
+          and stand_out[0][0] < innocent["at"][:19], (level, stand_out))
     check("fault: hundreds of them, none before the release", len(w.damaged) > 300
           and min(w.closed[o] for o in w.damaged) > release["at"][:16], (len(w.damaged), release["at"]))
     early = [o for o, at in w.closed.items() if at < release["at"][:16] and o in w.asked

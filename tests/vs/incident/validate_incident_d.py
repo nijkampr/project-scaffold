@@ -73,6 +73,8 @@ def ids_of(truth):
                 if job in early and job in money and job in returns and at < innocent["at"])
     never = next(lid for at, lid, job in closed
                  if job in early and job not in money and job not in truth.paid and at < innocent["at"])
+    runs = [(at, lid, int(text.rsplit("=", 1)[1])) for at, lid, _, text in lines if "expiry run finished" in text]
+    first_run = max((run for run in runs if release <= run[0] < innocent["at"]), key=lambda run: run[2])
     repo = os.path.join(truth.world, CO)
 
     def commit(words):
@@ -87,6 +89,11 @@ def ids_of(truth):
         "before_deploy": next(lid for at, lid in damaged if at < innocent["at"]),
         "after_deploy": [lid for at, lid in damaged if at > innocent["at"]][-1],
         "right_closed": next(lid for at, lid, job in closed if at < release),
+        "first_run": first_run[1],
+        "run_before": [lid for at, lid, _ in runs if at < release][-1],
+        "run_normal": max((run for run in runs if release <= run[0] < innocent["at"] and run != first_run),
+                          key=lambda run: run[2])[1],
+        "run_after": max((run for run in runs if run[0] >= innocent["at"]), key=lambda run: run[2])[1],
         "late_closed": late[0], "late_money": money[late[1]], "late_return": returns[late[1]], "never_closed": never,
         "swept": ones[0][0], "swept_paid": ones[0][1], "other_paid": ones[1][1],
         "first_commit": commit("close an order whose money does not come"),
