@@ -1510,30 +1510,21 @@ What the trial does say, with the limit that it is one run per side: on a featur
 
 **Money.** The total for this task stays 300 dollars, the 11.26 dollars of the first trial included, and it is never raised once the counted set has started. A new trial comes first, one run per side, in a new result folder. The runner counts only what was spent under its own folder, so the total it is given is 300 dollars less everything spent outside that folder: 288.74 dollars, or less if more is spent elsewhere first. The trial is not counted, and its cost counts against the total.
 
-**Runs per side.** n is the largest of 8, 7, 6 and 5 for which this holds:
+**Runs per side.** 6 counted runs on each of the four sides, after a trial of one run per side. The session is almost three times as long as before (fourteen prompts against five), and 6 per side rather than the first plan's 8 is what the unchanged total of 300 dollars can carry at the expected cost per run. The runner fixes the number of runs for a result folder at the first real run, so it is set from the trial on (`VS_RUNS=6` and `VS_RUNS_NOREVIEW=6`), and the counted set runs in the trial's folder.
 
-> mean cost of a valid trial run x 4 x n + everything spent so far <= 268.75 dollars
+**The money rule.** The counted set does not start if this is above 268.75 dollars:
 
-268.75 is 300 less the limit of one run and the quarter of it that the runner keeps in reserve (31.25): no run starts once more than that is spent. The mean is over the valid runs of the new trial, all sides together. All four sides get the same n. If 5 does not fit, no counted set starts until this plan is restated through a pull request. The rule does not promise that the set finishes: runs that cost more than in the trial can still reach the total first.
+> mean cost of a valid trial run x 24 + everything spent so far
 
-**One change is needed before the trial.** The runner writes the number of runs (`VS_RUNS`) into the result folder at the first run, the trial included, and refuses a later call with another value. The counted set has to run in the trial's folder. So as the runner is, n would have to be chosen before the trial. A pull request that lets the counted set take its own n is merged first, and the new trial does not start without it.
+268.75 is 300 less the limit of one run and the quarter of it that the runner keeps in reserve (31.25): no run starts once more than that is spent. The mean is over the valid runs of the new trial, all sides together. The set then waits until this plan is restated through a pull request. The rule does not promise that the set finishes: runs that cost more than in the trial can still reach the total first.
 
 **The verdict rule on defects, per pair.** A has "fewer defects" than B when all three hold:
 
 1. A's total defects are at most 0.75 times B's.
 2. The gap in total defects is at least 2.
-3. The exact one-sided permutation test over the n+n runs gives p below 0.05.
+3. The exact one-sided permutation test over the 6+6 runs gives p below 0.05.
 
-p is the share of all ways to split the 2n defect counts of the pair into two groups of n in which the difference is at least as large as the one observed, the observed split and ties counted:
-
-| Runs per side | Splits |
-|---|---|
-| 8 and 8 | 12,870 |
-| 7 and 7 | 3,432 |
-| 6 and 6 | 924 |
-| 5 and 5 | 252 |
-
-Anything else is "no difference seen at this size". Either side of a pair can be A. A verdict needs n counted runs on both sides of the pair, and a pair that is short of them gets no verdict, on defects or on cost.
+p is the share of all 924 ways to split the 12 defect counts of the pair into two groups of 6 in which the difference is at least as large as the one observed, the observed split and ties counted. Anything else is "no difference seen at this size". Either side of a pair can be A. A verdict needs 6 counted runs on both sides of the pair, and a pair that is short of them gets no verdict, on defects or on cost.
 
 **The verdict rule on cost, per pair.** As before: "cheaper" means a cost per fully correct run that is at least 10% lower, and cost per run is reported beside it.
 
@@ -1547,8 +1538,8 @@ Anything else is "no difference seen at this size". Either side of a pair can be
 
 - If plain has no defect in the new trial, the task is still too easy to show a difference. No counted set starts, and that is published.
 - An invalid run (a crash, a leak, a read outside its own folder) is repeated under the runner's rule, at most twice per side (`--retry-invalid`). It is never counted and is reported. The counted set needs a finished trial run of every side.
-- The budget rule above: if 5 runs per side do not fit, no counted set starts until the plan is restated.
+- The money rule above: if the counted set does not fit, it does not start until the plan is restated.
 - "No difference seen at this size" is a valid result and gets published.
 
-**Limits of the judge.** It reads the printed lines by a stated rule, and two behaviours are not graded because no ticket states them plainly. One mistake can also fail many parts. All of this is in [the description of the task](../CONTRIBUTING.md#task-e-a-feature-to-build). The task is still one task, one seed and one model, and it was made larger by people who had seen the trial.
+**Limits of the judge.** It reads the printed lines by a stated rule, and two behaviours are not graded because no ticket states them plainly. One mistake can also fail many parts. All of this is in [the description of the task](../CONTRIBUTING.md#task-e-a-feature-to-build). The task is still one task, one seed and one model, and it was made larger after the trial result was known. The people who built and reviewed it did not see the texts of the sides.
 
