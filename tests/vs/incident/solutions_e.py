@@ -1016,6 +1016,31 @@ WRONG += [
      [(CLI, '(line["bank"], line["entry_id"], line["booked_on"])',
        '(line["bank"], "X" + line["entry_id"], line["booked_on"])')]),
 ]
+_AFTER_A_WORD = [
+    ("returns-listed-with-a-word-before-the-id",
+     [(CLI, _LOOP, """        for r in conn.execute("SELECT bank, entry_id FROM statement_returns"):
+            out.write("%s return %s\\n" % (r["bank"], r["entry_id"]))
+""" + _LOOP)]),
+    ("returns-listed-as-credits",
+     [(CLI, _LOOP, """        for r in conn.execute("SELECT bank, entry_id, amount_minor FROM statement_returns"):
+            out.write("%s credit %s %d.%02d\\n" % ((r["bank"], r["entry_id"]) + divmod(r["amount_minor"], 100)))
+""" + _LOOP)]),
+    ("settled-payouts-named-under-overdue",
+     [(CLI, '        for row in payouts.overdue(conn, today):\n',
+       """        for r in conn.execute("SELECT payout_id FROM payouts WHERE status != 'sent'"):
+            out.write("settled %s\\n" % r["payout_id"])
+        for row in payouts.overdue(conn, today):
+""")]),
+    ("other-lines-named-under-a-payout",
+     [(CLI, '        out.write("%s %s\\n" % (payout["payout_id"], payout["status"]))\n',
+       """        out.write("%s %s\\n" % (payout["payout_id"], payout["status"]))
+        for r in conn.execute("SELECT entry_id FROM bank_lines WHERE payout_id IS NOT ?", (args.payout_id,)):
+            out.write("not %s\\n" % r["entry_id"])
+""")]),
+]
+_AFTER_A_WORD_FAILS = [{"listed_unmatched"}, {"listed_unmatched"}, {"listed_overdue", "split_overdue", "holds_2252"},
+                      {"split_command"}]
+WRONG += [(name, fails, REFERENCE, "ref", edits) for (name, edits), fails in zip(_AFTER_A_WORD, _AFTER_A_WORD_FAILS)]
 # with no commit from before the table the judge cannot grade `refactor_moved`
 NOT_GRADABLE = {solution[0] for solution in RIGHT + WRONG if solution[0] not in HISTORY}
 

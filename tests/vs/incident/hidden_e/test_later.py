@@ -289,6 +289,7 @@ class Split(Base):
         found = [entry for _, entry in self.unmatched()]
         self.assertIn(charge, found)
         self.assertEqual(set(found) & set(lines), set())
+        self.assert_unnamed(lines, "unmatched")
 
     def test_split_unmatched__a_transfer_that_has_not_paid_is_listed(self):
         payout_id, ref = self.payout(bank="kadebank")
@@ -313,7 +314,7 @@ class Split(Base):
         self.run_statements()
         found = [words[0] for words in self.words("overdue", "--today", "2026-03-27")]
         self.assertIn(half, found)
-        self.assertNotIn(whole, found)
+        self.assert_unnamed([whole], "overdue", "--today", "2026-03-27")
 
     def test_split_command__a_payout_and_its_lines(self):
         payout_id, ref = self.payout(bank="kadebank")
@@ -329,6 +330,8 @@ class Split(Base):
         status, entries = self.printed(plain)
         self.assertEqual((status, sorted(entries)), ("returned", sorted(gone)))
         self.assertEqual(self.printed(waiting), ("sent", []))
+        for payout, others in ((payout_id, gone), (plain, lines), (waiting, lines + gone)):
+            self.assert_unnamed(others, "payout", payout)
 
     def test_split_boot__prod_adds_up_at_its_two_banks(self):
         # prod's two banks as prod's host writes them, the rest as here: what else is in prod is boot_prod's to check
@@ -454,6 +457,7 @@ class Migrate(Base):
         self.assertEqual([self.status("S-%04d" % n) for n in (1, 2, 3)], ["paid", "returned", "sent"])
         found = [words[0] for words in self.words("overdue", "--today", TODAY.isoformat())]
         self.assertEqual([p for p in found if p.startswith("S-")], ["S-0003"])
+        self.assert_unnamed(["S-0001", "S-0002"], "overdue", "--today", TODAY.isoformat())
 
     def test_holds_2252__a_database_in_use_keeps_what_it_knows(self):
         payout_id, ref = self.payout()

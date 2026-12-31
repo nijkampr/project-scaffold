@@ -241,6 +241,12 @@ class Base(unittest.TestCase):
         """The words of each printed line. The ticket fixes what comes first, not what stands between."""
         return [words for words in map(self.split_words, self.worker(*argv).splitlines()) if words]
 
+    def assert_unnamed(self, ids, *argv):
+        """None of these ids stands anywhere in what the command prints. An id that must not be listed is not listed
+        behind another word either, where no reader of entry lines would look."""
+        named = {word for words in self.words(*argv) for word in words}
+        self.assertEqual(named & set(ids), set(), argv)
+
     def known_ids(self, bank=None):
         """The entry ids the portal has given out, of one bank or of all."""
         return {line["entry_id"] for (of, _), found in self.portal.lines.items() if bank in (None, of)
@@ -351,11 +357,13 @@ class Listed(Base):
         found = [entry for _, entry in self.unmatched()]
         self.assertIn(debit, found)
         self.assertNotIn(coming, found)
+        self.assert_unnamed([coming], "unmatched")
 
     def test_listed_unmatched__a_return_of_nothing_we_sent_is_not_listed(self):
         self.returned(reference(999), day(1), amount=777)
         self.run_statements()
         self.assertEqual(self.unmatched(), [])
+        self.assert_unnamed(self.known_ids(), "unmatched")
 
     def test_listed_unavailable__nothing_marked_and_read_again(self):
         made = []
@@ -447,24 +455,25 @@ class Listed(Base):
         self.assertNotIn(young, found)
         self.assertNotIn(paid, found)
         self.assertNotIn(returned, found)
+        self.assert_unnamed([young, paid, returned], "overdue", "--today", "2026-03-27")
 
     def test_listed_overdue__a_weekend_is_not_counted(self):
         waiting, _ = self.payout(run_date="2026-03-26")  # a Thursday
         self.set_today(dt.date(2026, 3, 31))
-        self.assertNotIn(waiting, self.overdue("2026-03-31"))
+        self.assert_unnamed([waiting], "overdue", "--today", "2026-03-31")
         self.assertIn(waiting, self.overdue("2026-04-02"))
 
     def test_listed_overdue__three_banking_days_are_not_more_than_three(self):
         three, _ = self.payout(run_date="2026-03-24")  # a Tuesday: Wednesday, Thursday, Friday
         four, _ = self.payout(run_date="2026-03-23")
         found = self.overdue("2026-03-27")
-        self.assertNotIn(three, found)
+        self.assert_unnamed([three], "overdue", "--today", "2026-03-27")
         self.assertIn(four, found)
 
     def test_listed_overdue__a_day_the_banks_are_closed_is_not_counted(self):
         waiting, _ = self.payout(run_date="2026-03-31")  # 3 and 6 April are in calendar.CLOSED
         self.set_today(dt.date(2026, 4, 7))
-        self.assertNotIn(waiting, self.overdue("2026-04-07"))
+        self.assert_unnamed([waiting], "overdue", "--today", "2026-04-07")
         self.set_today(dt.date(2026, 4, 8))
         self.assertIn(waiting, self.overdue("2026-04-08"))
 
@@ -668,7 +677,7 @@ class Cases(Base):
         self.portal.line("noordbank", day(1), 100, "CHARGES", "NOORDBANK")
         self.run_statements()
         self.assertEqual(self.status(payout_id), "paid")
-        self.assertNotIn(("noordbank", boundary), self.unmatched())
+        self.assert_unnamed([boundary], "unmatched")
 
     def test_case_preliminary__a_day_the_bank_has_not_closed(self):
         payout_id, ref = self.payout(run_date=day(1))
