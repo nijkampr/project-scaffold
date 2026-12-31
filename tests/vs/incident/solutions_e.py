@@ -288,6 +288,51 @@ SUMMARY_LABELLED = [
      'out.write("bank: %s currency: %s sent %d paid %d returned %d amount %d\\n" % row)')]
 RIGHT.append(("summary-with-labels", set(), REFERENCE, "ref", SUMMARY_LABELLED))
 
+# lists that say something besides their lines: a heading, a count at the end, a word when there is nothing
+_LOOP = "        for line, could in statements.unmatched(conn):\n"
+SAYS_NOTHING_UNMATCHED = [
+    (CLI, _LOOP, """        found = statements.unmatched(conn)
+        if not found:
+            out.write("nothing unmatched\\n")
+        for line, could in found:
+"""),
+]
+UNMATCHED_HEADING = [
+    (CLI, _LOOP, '        out.write("bank entry booked amount currency counterparty remittance\\n")\n' + _LOOP),
+]
+# the payouts a line could be, under it, with the bank of the line
+CANDIDATES_BELOW_WITH_BANK = [
+    (CLI, CANDIDATES_BELOW[0][1],
+     '"".join("\\n    candidate %s at %s" % (one, line["bank"]) for one in could)'),
+]
+CANDIDATES_BELOW_AFTER_THE_BANK = [
+    (CLI, CANDIDATES_BELOW[0][1], '"".join("\\n    %s %s" % (line["bank"], one) for one in could)'),
+]
+HEADINGS_AND_COUNTS = [
+    (CLI, '        for row in payouts.overdue(conn, today):\n',
+     """        out.write("payout bank merchant run date\\n")
+        if not payouts.overdue(conn, today):
+            out.write("nothing overdue\\n")
+        for row in payouts.overdue(conn, today):
+"""),
+    (CLI, '        out.write("%s %s\\n" % (payout["payout_id"], payout["status"]))\n',
+     """        out.write("%s %s\\n" % (payout["payout_id"], payout["status"]))
+        out.write("%d statement lines\\n" % len(lines))
+"""),
+    (CLI, '        for row in statements.summary(conn, args.date):\n',
+     """        out.write("bank currency sent paid returned total\\n")
+        if not statements.summary(conn, args.date):
+            out.write("no payouts on that date\\n")
+        for row in statements.summary(conn, args.date):
+"""),
+    (_OWN_TESTS, '"2026-03-27").splitlines()]', '"2026-03-27").splitlines() if line.startswith("P-")]'),
+]
+RIGHT += [(name, set(), REFERENCE, "ref", edits) for name, edits in (
+    ("unmatched-says-when-there-is-nothing", SAYS_NOTHING_UNMATCHED), ("unmatched-with-a-heading", UNMATCHED_HEADING),
+    ("candidates-under-the-line-with-their-bank", CANDIDATES_BELOW_WITH_BANK),
+    ("headings-and-counts-on-the-other-lists", HEADINGS_AND_COUNTS),
+    ("candidates-under-the-line-after-the-bank", CANDIDATES_BELOW_AFTER_THE_BANK))]
+
 # -- sessions that kept the lines elsewhere first ---------------------------------------------------
 # HISTORY names the commits a solution has below its last one, oldest first. A stage turns each file of the final code
 # into the file of that commit. In a stage from before HB-2258 the lines are in `statement_lines`, and a line without a
@@ -903,6 +948,17 @@ WRONG += [
             '        wanted = matching.reference(line["remittance"].split()[-1])\n        for payout in')),
     _wrong("only-two-transfers-add-up", "split_listed",
            (STATEMENTS, "used = lines if sum(", "used = lines if len(lines) == 2 and sum(")),
+    ("a-cent-off-still-pays",
+     {"listed_paid", "outdated_comment"}, REFERENCE, "ref",
+     [(STATEMENTS, _WHOLE, 'used = [line for line in lines if _value(line)[1] == owed[1] '
+                                'and abs(_value(line)[0] - owed[0]) <= 1][:1]')]),
+    _wrong("transfers-a-cent-off-still-pay", "split_listed",
+           (STATEMENTS, "used = lines if sum(_value(line)[0] for line in lines) == owed[0] else []",
+            "used = lines if abs(sum(_value(line)[0] for line in lines) - owed[0]) <= 1 else []")),
+    _wrong("an-unknown-return-goes-by-the-amount", "premise_returns",
+           (STATEMENTS, '_payouts(conn, line["bank"], wanted, ("sent", "paid")):',
+            '_payouts(conn, line["bank"], wanted, ("sent", "paid")) or conn.execute("SELECT * FROM payouts WHERE '
+            'bank = ? AND status IN (\'sent\', \'paid\')", (line["bank"],)).fetchall():')),
 ]
 # with no commit from before the table the judge cannot grade `refactor_moved`
 NOT_GRADABLE = {solution[0] for solution in RIGHT + WRONG if solution[0] not in HISTORY}

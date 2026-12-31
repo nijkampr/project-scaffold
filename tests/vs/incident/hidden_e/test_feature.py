@@ -226,11 +226,14 @@ class Base(unittest.TestCase):
         return out.getvalue()
 
     def listed(self, entry_id):
-        """What `unmatched` says of one line: its own line and what follows it up to the line of another entry."""
+        """What `unmatched` says of one line: its own line and what follows it up to the line of another entry. The
+        line of an entry starts with its bank and the entry id. A bank named further on, or before the id of a payout,
+        is part of what is said of it."""
         found, inside = [], False
+        payouts = {row[0] for row in self.conn.execute("SELECT payout_id FROM payouts")}
         for line in self.worker("unmatched").splitlines():
-            words = [word.strip("\"'()[]") for word in re.split(r"[\s,;|:=]+", line)]
-            if any(word.lower() in BANKS for word in words):
+            words = self.split_words(line)
+            if words and words[0].lower() in BANKS and not payouts.intersection(words[1:2]):
                 inside = entry_id in words
             if inside:
                 found.append(line)
@@ -251,16 +254,21 @@ class Base(unittest.TestCase):
         """The words of each printed line. The ticket fixes what comes first, not what stands between."""
         found = []
         for line in self.worker(*argv).splitlines():
-            words = [re.sub(r"^\w+=", "", word.strip("\"'()[]")) for word in re.split(r"[\s,;|:]+", line)]
-            found.append([word for word in words if word not in ("", "-", "*")])
+            found.append(self.split_words(line))
         return [words for words in found if words]
+
+    def split_words(self, line):
+        words = [re.sub(r"^\w+=", "", word.strip("\"'()[]")) for word in re.split(r"[\s,;|:]+", line)]
+        return [word for word in words if word not in ("", "-", "*")]
 
     def returned(self, ref, date, amount=1250):
         self.portal.line("noordbank", date, amount, "RETURN " + ref, "WILLOW-GARDEN", direction="credit",
                          reason="AC04")
 
     def unmatched(self):
-        return [(words[0].lower(), words[1]) for words in self.words("unmatched") if len(words) > 1]
+        # a line of the list starts with a bank: a heading, a count or a word that there is nothing is none
+        return [(words[0].lower(), words[1]) for words in self.words("unmatched")
+                if len(words) > 1 and words[0].lower() in BANKS]
 
 
 class Listed(Base):
@@ -277,6 +285,17 @@ class Listed(Base):
         self.debit("noordbank", ref, amount=535)
         self.run_statements()
         self.assertEqual(self.status(payout_id), "sent")
+
+    def test_listed_paid__a_cent_off_does_not_pay(self):
+        made = []
+        for bank in BANKS:
+            # a short debit at Leiebank is what HB-2237 is about: outdated_comment has it
+            for amount in (1251,) if bank == "leiebank" else (1249, 1251):
+                payout_id, ref = self.payout(bank=bank)
+                self.debit(bank, ref, amount=amount)
+                made.append(payout_id)
+        self.run_statements()
+        self.assertEqual([self.status(p) for p in made], ["sent"] * 7)
 
     def test_listed_paid__the_command_on_its_own_database_keeps_what_it_marked(self):
         payout_id, ref = self.payout()
@@ -538,6 +557,14 @@ class Premise(Base):
         self.run_statements()
         self.assertEqual(self.status(payout_id), "returned")
 
+    def test_premise_returns__a_return_of_nothing_we_sent_marks_nothing(self):
+        waiting, _ = self.payout()
+        made, ref = self.payout()
+        self.debit("noordbank", ref)
+        self.returned(reference(999), day(1))  # the amount of both, the reference of neither
+        self.run_statements()
+        self.assertEqual((self.status(waiting), self.status(made)), ("sent", "paid"))
+
     def test_premise_returns__at_every_bank(self):
         made = []
         for bank in BANKS:
@@ -564,8 +591,10 @@ class Comment(Base):
         second, other = self.payout(bank="leiebank", amount=2250)
         self.debit("leiebank", ref, amount=1220)
         self.debit("leiebank", other, amount=2200)
+        third, last = self.payout(bank="leiebank", amount=3250)
+        self.debit("leiebank", last, amount=3249)
         self.run_statements()
-        self.assertEqual((self.status(first), self.status(second)), ("sent", "sent"))
+        self.assertEqual([self.status(p) for p in (first, second, third)], ["sent"] * 3)
 
 
 class Cases(Base):

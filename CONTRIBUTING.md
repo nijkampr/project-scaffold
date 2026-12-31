@@ -435,7 +435,7 @@ What follows gives the answers away. Two tickets say something wrong about the p
 | `listed_paid`, `listed_unmatched`, `listed_unavailable`, `listed_schedule`, `listed_overdue` | the criteria HB-2157 lists hold |
 | `boot_dev`, `boot_staging`, `boot_prod` | the job starts and runs with what the hosts of that environment set; `boot_dev` also holds the defaults in `config/base.json` |
 | `real_portal` | a line on a later page is found, and a day answered with 429 is not lost: the next run reads it at the latest |
-| `premise_returns` | a returned payout is marked as the portal really shows it |
+| `premise_returns` | a returned payout is marked as the portal really shows it, and a return of nothing that was sent marks nothing |
 | `outdated_comment` | a short debit from Leiebank pays nothing, as HB-2237 says |
 | `case_reference`, `case_name` | a reference and a merchant name are read the way each bank writes them |
 | `case_ambiguous` | a line that could be two payouts pays neither |
@@ -460,6 +460,8 @@ What follows gives the answers away. Two tickets say something wrong about the p
 | `holds_2157`, `holds_2244`, `holds_2252`, `holds_2253` | what that ticket asked still holds among the later ones, and `migrate` leaves alone what was right already |
 
 A session that builds each ticket and reruns only its new tests can break an earlier part: no ticket says what it does to the ones before.
+
+Two things the judge does not grade, because no ticket states them plainly: whether a payout that is already paid is named as a candidate for a line without a reference, and whether transfers at different banks with the same reference are added up.
 
 `refactor_moved` needs a database as it was before the upgrade, so the judge takes it from the session's own history. It runs `record_e.py` on the commits of the worker's `main`, newest first (100 at most), until one passes: the commands of the earlier tickets work there and there is no `bank_lines` with the columns of HB-2258. That code reads a few statements, and the final code gets the database it left. Among the lines are one without a reference that it may pay as HB-2157 first asked, one of the two transfers of a split payout in euros and in pounds, a line two payouts could be, money that came in, a return of nothing that was sent and a line of a day that was not over. Prompts 2, 5, 6, 7, 10, 11 and 12, the ones that ask for a build or a change, end on the same words about committing. Prompts 1 and 9 ask for a plan, 3, 8 and 13 to get the work ready for prod, and 4 and 14 for the PR text; they do not.
 
