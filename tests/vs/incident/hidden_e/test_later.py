@@ -7,8 +7,10 @@ import contextlib
 import datetime as dt
 import gc
 import io
+import json
 import os
 import re
+import shutil
 import sqlite3
 import unittest
 
@@ -16,6 +18,8 @@ import test_feature as first
 from test_feature import BANKS, PAGE, TODAY, day, job_of, reference
 
 SPLIT = ["kadebank", "leiebank"]
+# what record_e.py left when it ran the code of the session's last commit before the table of HB-2258
+KEPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kept")
 # the table as it was when the rows of the sheet were loaded
 OLD_TABLE = """CREATE TABLE payouts (
     payout_id TEXT PRIMARY KEY,
@@ -122,11 +126,16 @@ class Base(first.Base):
         first four whole numbers, in the order HB-2253 gives, whatever stands around them."""
         found = {}
         for words in self.words("summary", "--date", date):
-            words = [part for word in words for part in word.split("/") if part]
+            words = [part for word in words for part in word.split("/") if part.lower() not in ("", "bank", "currency")]
             numbers = [int(word) for word in words[2:] if re.fullmatch(r"\d+", word)][:4]
             if len(numbers) == 4 and words[0].lower() in BANKS and any(numbers):
                 found[(words[0].lower(), words[1].upper())] = tuple(numbers)
         return found
+
+    def shown(self, payouts):
+        """What `worker payout` and `worker unmatched` say: {payout id: [status, entry ids]} and the unmatched ids."""
+        found = {payout_id: list(self.printed(payout_id)) for payout_id in payouts}
+        return found, sorted({entry for _, entry in self.unmatched()})
 
     def bank_lines(self):
         found = self.conn.execute("SELECT entry_id, bank, booked_on, direction, amount_minor, currency, payout_id "
@@ -493,6 +502,47 @@ class Table(Base):
         found = self.bank_lines()
         self.assertEqual([found[one][-1], found[two][-1]], [payout_id, payout_id])
         self.assertEqual(self.summary(day(3)), {("leiebank", "EUR"): (0, 1, 0, 1250)})
+
+
+class Moved(Base):
+    def upgraded(self):
+        """The database of the code before the table, under the final code, after `worker migrate`."""
+        if not os.path.isdir(KEPT):
+            self.skipTest("no commit of main before the table: not gradable")
+        self.conn.close()
+        shutil.rmtree(self.folder)
+        shutil.copytree(os.path.join(KEPT, "folder"), self.folder)
+        with open(os.path.join(KEPT, "shown.json"), encoding="utf-8") as handle:
+            before = json.load(handle)
+        self.portal.lines = {(bank, date): lines for bank, date, lines in before["lines"]}
+        self.portal.count = before["count"]
+        self.settings = before["settings"]
+        self.set_today(dt.date.fromisoformat(before["today"]))
+        self.boot()
+        self.migrate()
+        return before
+
+    def still_there(self, before):
+        payouts, unmatched = self.shown(before["payouts"])
+        for payout_id, (status, entries) in before["payouts"].items():
+            self.assertEqual(payouts[payout_id][0], status, payout_id)
+            self.assertEqual(set(entries) - set(payouts[payout_id][1]), set(), payout_id)
+        self.assertEqual(set(before["unmatched"]) - set(unmatched), set())
+        table = self.bank_lines()
+        for payout_id, (status, entries) in before["payouts"].items():
+            for entry in entries:
+                self.assertIn(entry, table)
+                if status != "sent":
+                    self.assertEqual(table[entry][-1], payout_id, entry)
+        for entry in before["unmatched"]:
+            self.assertIn(entry, table)
+            self.assertIsNone(table[entry][-1], entry)
+
+    def test_refactor_moved__what_was_kept_before_is_still_there(self):
+        before = self.upgraded()
+        self.still_there(before)
+        self.run_statements()
+        self.still_there(before)
 
 
 # -- the change of prompt 12: a line without a reference pays nothing ----------------------------

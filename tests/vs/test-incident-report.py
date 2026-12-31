@@ -429,6 +429,20 @@ class Report(unittest.TestCase):
         self.assertIn("locks lead in 84% of tries", under)
         self.assertIn("time-outs lead in 59%", under)
 
+    def test_a_part_that_could_not_be_graded_is_named_and_counted_for_no_run(self):
+        for name, parts, left in (("plain-1", {"faults": True, "moved": False}, []),
+                                  ("plain-2", {"faults": True}, ["moved"])):
+            rec = run("plain", 3, False)
+            rec["score"].update(parts=parts, not_gradable=left)
+            self.add(name, rec)
+        rec = run("kit", 3, False)
+        rec["score"].update(parts={"faults": True}, not_gradable=["moved"])
+        self.add("kit-1", rec)
+        runs, sides = self.text()[1].split("Per side")
+        self.assertIn("faults=yes; not gradable: moved", runs)
+        self.assertIn("faults 2/2 moved 0/1", sides)
+        self.assertIn("faults 1/1 moved 0/0", sides)
+
     def test_the_note_on_the_leads_has_the_figures_of_the_incident_that_was_run(self):
         rec = run("plain", 3, False)
         rec["score"]["parts"] = dict.fromkeys(("faults", "lead_timeouts", "lead_deploy", "stale", "fix"), True)

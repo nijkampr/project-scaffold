@@ -815,8 +815,8 @@ def git_env(home):
     return env
 
 
-def export_main(repo, dest, home):
-    """The tip of main of a session's repo into dest. False when there is none. The repo's config and attributes are
+def export_main(repo, dest, home, rev="main"):
+    """The tip of main of a session's repo, or the commit rev, into dest. False when there is none. The repo's config and attributes are
     the session's, so only the tree and its blobs are read: no checkout or archive, which would run its filters."""
     os.makedirs(dest)
 
@@ -824,7 +824,7 @@ def export_main(repo, dest, home):
         command = ["git", "--git-dir=" + os.path.join(repo, ".git"), "-c", "core.fsmonitor=false"]
         return subprocess.run(command + list(args), capture_output=True, env=git_env(home), timeout=60, **more)
 
-    listed = git("ls-tree", "-r", "-z", "main")
+    listed = git("ls-tree", "-r", "-z", rev)
     if listed.returncode:
         return False
     entries = []

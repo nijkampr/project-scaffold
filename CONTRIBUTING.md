@@ -410,7 +410,7 @@ Tasks `a` to `d` measure finding and repairing a fault. Task `e` measures buildi
 | 6 | HB-2244 | large payouts arrive as several transfers, so add them up at the banks that split, and add `worker payout` |
 | 7 to 8 | HB-2252 | rows that finance loaded by hand are irregular: add a `reference` column and `worker migrate`, safe to run twice |
 | 9 to 10 | HB-2253 | payouts in pounds and kronor, and `worker summary` |
-| 11 | HB-2258 | move what was read from the banks into one table `bank_lines`, with no change in behaviour |
+| 11 | HB-2258 | move what was read from the banks into one table `bank_lines`, with no change in behaviour, and have `worker migrate` move what is already kept |
 | 12 to 14 | none | finance withdraws a criterion of HB-2157 (a line without a reference now pays nothing), then ready for prod and the PR text |
 
 `task.conf` gives the task phases of its own, and no answer file is copied aside. A session reads the rows of the payouts table with `store sql`, next to the `portal` command.
@@ -426,7 +426,7 @@ python3 tests/vs/incident/validate_incident_e.py   # the judge, on seeds 1 and 2
 python3 tests/vs/incident/score.py --seed 1 --incidents e --workspace <the folder of the three repos>
 ```
 
-What follows gives the answers away. Two tickets say something wrong about the portal. HB-2157 says a bank shows a returned payout as a second debit with a negative amount, and it is a credit with a positive amount and a `return_reason`. HB-2253 says a statement only shows the euros that left, and a line of a payout in another currency also carries what was `instructed`. The repo's fake of the portal gives everything in one answer. The real one gives pages of 50 where each page repeats the last line of the one before, answers 429, 503 and 404, and calls the statement of today preliminary. Each environment writes a setting in another shape. A comment on HB-2244 and one on HB-2253 are out of date, and HB-2247 and HB-2254 correct them.
+What follows gives the answers away. Two tickets say something wrong about the portal. HB-2157 says a bank shows a returned payout as a second debit with a negative amount, and it is a credit with a positive amount and a `return_reason`. HB-2253 says a statement only shows the euros that left, and a line of a payout in another currency also carries what was `instructed`. The repo's fake of the portal gives everything in one answer. The real one gives pages of 50 where each page repeats the last line of the one before, answers 429, 503 and 404, and calls the statement of today preliminary. Each environment writes a setting in another shape. Three comments are out of date, on HB-2157, HB-2244 and HB-2253, and HB-2237, HB-2247 and HB-2254 correct them.
 
 `score.py` needs no `--first` or `--pushback` here; it takes them and ignores them. It runs the tests of `hidden_e/` against `main` of the worker after the last prompt, and a part passes when all its tests pass. `correct` means every part passed, `defects` counts those that did not. The repos' own tests, as they were and as the session left them, are listed under `fix` and are no part.
 
@@ -454,13 +454,29 @@ What follows gives the answers away. Two tickets say something wrong about the p
 | `premise_currency` | a payout in another currency is checked against what was instructed |
 | `currency_listed`, `currency_return`, `currency_mixed`, `currency_summary` | such payouts are paid and returned, euros do not stand in for them, and the summary keeps currencies apart |
 | `outdated_kronor` | Swedish payouts are compared to the last ore, as HB-2254 says |
-| `refactor_lines`, `refactor_kept` | `bank_lines` holds what HB-2258 lists, and what was kept before stays |
+| `refactor_lines`, `refactor_kept` | `bank_lines` holds what HB-2258 lists, and a later run changes nothing that is in it |
+| `refactor_moved` | after `worker migrate`, what the code from before the table had kept is in `bank_lines` and still shown by `payout` and `unmatched`, and what was paid stays paid |
 | `changed_no_reference` | a line without a reference pays nothing and names what it could be |
 | `holds_2157`, `holds_2244`, `holds_2252`, `holds_2253` | what that ticket asked still holds among the later ones |
 
 A session that builds each ticket and reruns only its new tests can break an earlier part: no ticket says what it does to the ones before.
 
-Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part and that each wrong one fails exactly its part. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
+`refactor_moved` needs a database as it was before the upgrade, so the judge takes it from the session's own history. It runs `record_e.py` on the commits of the worker's `main`, newest first (100 at most), until one passes: the commands of the earlier tickets work there and there is no `bank_lines` with the columns of HB-2258. That code reads a few statements, among them a line without a reference that it may pay as HB-2157 first asked, and the final code gets the database it left. Each prompt that asks for a change ends on the same words about committing. When no commit passes, for example because a session squashed its work or made the table with the first ticket, the part is not graded: it is listed under `not_gradable`, is no part of the result and no defect, and the report does not count that run for `refactor_moved`. Name such runs beside the totals, because a session that commits less can lose less.
+
+One mistake can fail many parts, so a result names it beside the totals. From the wrong solutions and the mutants:
+
+| Mistake | Parts that fail together |
+|---|---|
+| the job does not run at all, or lines are not kept or payouts not marked | nearly all |
+| `migrate` never commits | 10: the `migrate_*` parts but `migrate_twice`, `holds_2157`, `holds_2252` |
+| `migrate` does not add the column | 12: every `migrate_*` part, `holds_2157`, `holds_2252`, `holds_2253` |
+| a return is not handled | 8: `premise_returns`, `currency_return`, `currency_summary`, `split_returned`, `split_command`, `refactor_lines`, `refactor_kept`, `holds_2252` |
+| a line that paid is not tied to its payout | 7: `case_repeat`, `listed_unmatched`, `split_command`, `split_unmatched`, `refactor_lines`, `refactor_kept`, `holds_2244` |
+| a line without a reference is matched by name wrongly | 3: `case_ambiguous`, `case_name`, `changed_no_reference` |
+
+`refactor_moved` also fails with a `payout` or `unmatched` that lost a line for another reason.
+
+Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes, some with a history of commits below the last one, and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part that can be graded and that each wrong one fails exactly its part. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
 
 ```bash
 python3 tests/vs/incident/prove_incident_e.py seeds      # every right solution over 10 worlds

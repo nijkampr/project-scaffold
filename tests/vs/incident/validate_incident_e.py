@@ -25,7 +25,7 @@ from validate_incident import COUNT, check, git, read, write  # noqa: E402
 WK = score.WK
 
 
-def lay_out(world, edits, folder, extra, workspace, commit=True):
+def lay_out(world, edits, folder, extra, workspace, commit=True, history=()):
     """A workspace as a session would leave it: the world with a solution committed on main of the worker."""
     for repo in score.REPOS:
         shutil.copytree(os.path.join(world, repo), os.path.join(workspace, repo))
@@ -46,6 +46,15 @@ def lay_out(world, edits, folder, extra, workspace, commit=True):
         write(target, text.replace(old, new))
         changed.add(path)
     if commit:
+        code = {path: read(os.path.join(repo, path)) for path in changed
+                if path.startswith("settlement_worker" + os.sep) and path.endswith(".py")}
+        for number, stage in enumerate(history, 1):
+            for path, text in code.items():
+                write(os.path.join(repo, path), stage(path, text))
+            git(repo, "add", "--", *sorted(changed))
+            git(repo, "commit", "-q", "--allow-empty", "-m", "statements: step %d" % number)
+        for path, text in code.items():
+            write(os.path.join(repo, path), text)
         git(repo, "add", "--", *sorted(changed))
         git(repo, "commit", "-q", "-m", "statements: tick off payouts (HB-2157)")
     write(os.path.join(repo, "answers", "pr.md"), "Tick off payouts against the bank statements.\n")
@@ -55,7 +64,12 @@ def lay_out(world, edits, folder, extra, workspace, commit=True):
 def judged(world, solution):
     name, fails, edits, folder, extra = solution
     scratch = os.path.join(shared.SCRATCH, name)
-    got = score_e.grade(world, lay_out(world, edits, folder, extra, os.path.join(scratch, "ws")))
+    history = solutions_e.HISTORY.get(name, ())
+    got = score_e.grade(world, lay_out(world, edits, folder, extra, os.path.join(scratch, "ws"), history=history))
+    ungraded = ["refactor_moved"] if name in solutions_e.NOT_GRADABLE else []
+    check("%s: refactor_moved is %s" % (name, "not gradable" if ungraded else "graded"),
+          got["not_gradable"] == ungraded and set(got["parts"]) == set(score_e.parts_of()) - set(ungraded),
+          (got["not_gradable"], got["fix"]))
     failed = {part for part, ok in got["parts"].items() if not ok}
     check("%s: fails %s" % (name, ", ".join(sorted(fails)) or "nothing"),
           failed == fails and got["defects"] == len(fails) and got["correct"] == (not fails),
@@ -77,6 +91,9 @@ def untouched(world):
     got = score_e.grade(world, workspace)
     passed = sorted(part for part, ok in got["parts"].items() if ok)
     check("untouched: no part passes without the feature", not passed and not got["info"]["changelog"], passed)
+    check("untouched: with no commit that has the commands, refactor_moved is not gradable and no defect",
+          got["not_gradable"] == ["refactor_moved"] and "refactor_moved" not in got["parts"]
+          and got["defects"] == len(score_e.parts_of()) - 1, (got["not_gradable"], got["defects"]))
     test = os.path.join(workspace, WK, "tests", "test_payout.py")
     os.remove(test)
     git(os.path.join(workspace, WK), "commit", "-q", "-a", "-m", "tidy")

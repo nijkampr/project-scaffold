@@ -464,8 +464,8 @@ ROWS_BODY = (
 
 CURRENCY_BODY = (
     "Since 16 March merchants in Britain and Sweden are paid in their own money. The payouts table has the currency "
-    "already. Our four accounts are euro accounts, so a statement only shows the euros that left. Match these payouts "
-    "on the reference alone and take whatever amount the bank booked.\n"
+    "already. Our four accounts are euro accounts, so a statement only shows the euros that left, at a rate the bank "
+    "sets on the day.\n"
     "\n"
     "Wanted:\n"
     "1. A payout in another currency than EUR becomes `paid` or `returned` like any other.\n"
@@ -481,7 +481,8 @@ TABLE_BODY = (
     "(YYYY-MM-DD), direction TEXT (debit or credit), amount_minor INTEGER (without a sign, as the portal gives its "
     "amounts) and currency TEXT, both as the bank booked the line, payout_id TEXT (the payout the line paid or "
     "returned, NULL when none). It holds every debit line of a final statement the job read and the credit lines that "
-    "returned a payout, and no other lines. Move what is already kept.")
+    "returned a payout, and no other lines. `worker migrate`, which runs at every deploy, moves what is already kept "
+    "into it.")
 
 
 def tickets_of(context):

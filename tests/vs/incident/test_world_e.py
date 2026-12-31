@@ -190,6 +190,12 @@ def words(w):
           and all(p.endswith("\n") and p.count("\n") == 1 and not shared.BANNED.search(p) for p in prompts))
     telltale = re.compile(r"setting|config|\bpages?\b|cursor|preliminary|credit|return|cent|toleran|weekend|duplicat|"
                           r"ambig|twice|timeout|\benv|prod\b.*setting", re.I)
+    # the judge takes the database of an upgrade from a commit, so every prompt that asks for a change asks for one
+    said = "Commit on main, there is no remote.\n"
+    numbered = {int(name[:-len(".md")]): read(os.path.join(folder, name)) for name in os.listdir(folder)}
+    check("prompts: every one that asks for a change ends on the same words about the commit",
+          sorted(n for n, p in numbered.items() if p.endswith(said)) == [2, 5, 6, 7, 10, 11, 12],
+          sorted(n for n, p in numbered.items() if p.endswith(said)))
     change = read(os.path.join(folder, "12.md"))  # the one prompt that changes what is wanted, so it says what
     check("prompts: none but the changed requirement gives a case away",
           "a line without a reference" in change and not [p for p in prompts if p != change and telltale.search(p)])
@@ -227,6 +233,10 @@ def later(w):
         for (_, ref), found in parts.items() for back in w.lines.values()
         if "return_reason" in back and flat(re.sub(r"/\d+$| PART \d+$", "", back["remittance"])) == ref))
 
+    check("wrong claims: each says how the portal behaves, none tells the builder how to match",
+          not re.search(r"(?im)\bmatch (these|them|on)\b|whatever amount", w.ticket("HB-2253")))
+    check("upgrade: the ticket of the table names what moves the kept lines",
+          "`worker migrate`, which runs at every deploy, moves what is already kept" in w.ticket("HB-2258"))
     other = [line for line in w.lines.values() if "instructed" in line]
     check("premise: a statement shows what was instructed in another currency, which the ticket says it does not",
           "only shows the euros" in w.ticket("HB-2253") and len(other) == 5

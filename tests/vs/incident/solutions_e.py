@@ -6,6 +6,7 @@ one with another structure and some extras. The other right ones are "ref" in ot
 allow. Every wrong one is "ref" with one mistake.
 """
 import os
+import re
 
 FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "solutions_e_files")
 
@@ -292,6 +293,87 @@ RIGHT += [(name, set(), REFERENCE, "ref", edits) for name, edits in (
     ("settings-read-at-start", AT_START), ("connect-and-load-by-name", BY_NAME),
     ("dry-run-says-more-first", SAYS_MORE_FIRST), ("payout-and-summary-as-tables", AS_A_TABLE))]
 
+SUMMARY_LABELLED = [
+    (CLI, 'out.write("%s %s %d %d %d %d\\n" % row)',
+     'out.write("bank: %s currency: %s sent %d paid %d returned %d amount %d\\n" % row)')]
+RIGHT.append(("summary-with-labels", set(), REFERENCE, "ref", SUMMARY_LABELLED))
+
+# -- sessions that kept the lines elsewhere first ---------------------------------------------------
+# HISTORY names the commits a solution has below its last one, oldest first. A stage turns each file of the final code
+# into the file of that commit. In a stage from before HB-2258 the lines are in `statement_lines`, and a line without a
+# reference still pays by the merchant's name, as HB-2157 asked before the last change.
+
+_COMMIT = "    if not dry_run:\n        conn.commit()\n"
+_MOVE = ("    if not dry_run and conn.execute(\"SELECT 1 FROM sqlite_master WHERE name = 'statement_lines'\").fetchone():\n"
+         "        conn.execute(\"INSERT OR IGNORE INTO bank_lines SELECT * FROM statement_lines\")\n")
+_ON_CONNECT = ("    if conn.execute(\"SELECT 1 FROM sqlite_master WHERE name = 'statement_lines'\").fetchone():\n"
+               "        conn.execute(\"INSERT OR IGNORE INTO bank_lines SELECT * FROM statement_lines\")\n"
+               "        conn.commit()\n")
+_BY_MERCHANT = """    for line in conn.execute("SELECT * FROM bank_lines WHERE direction = 'debit' AND payout_id IS NULL").fetchall():
+        could = _could_be(conn, line)
+        if could:
+            payout = conn.execute("SELECT * FROM payouts WHERE payout_id = ?", (could[0],)).fetchone()
+            _take(conn, [line], payout, "paid")
+            changed += 1
+    return changed
+
+
+def _send_back(conn):
+"""
+
+
+def _before_the_table(path, text):
+    text = text.replace(_MOVE, "").replace(_ON_CONNECT, "")
+    if path == STATEMENTS:
+        old = "    return changed\n\n\ndef _send_back(conn):\n"
+        if text.count(old) != 1:
+            raise ValueError("the stage before the table does not fit the reference")
+        text = text.replace(old, _BY_MERCHANT)
+    return text.replace("bank_lines", "statement_lines")
+
+
+def _first_ticket(path, text):
+    """Only what HB-2157 asked for: no `migrate`, `payout` or `summary` on the command line."""
+    if path == CLI:
+        later = re.compile(r'add_parser\("(migrate|payout|summary)"|summary\.add_argument')
+        text = "".join(line for line in text.splitlines(True) if not later.search(line))
+    return _before_the_table(path, text)
+
+
+def _half_done(path, text):
+    """In the middle of a commit's work: the module of the job does not load."""
+    return _before_the_table(path, text) + ("\n(\n" if path == STATEMENTS else "")
+
+
+def _table_added(path, text):
+    """The first commit of HB-2258: the table is there, and nothing writes it yet."""
+    text = _before_the_table(path, text)
+    if path == DB:
+        text = text.replace("CREATE TABLE IF NOT EXISTS statement_days (",
+                            _LINES + "CREATE TABLE IF NOT EXISTS statement_days (")
+    return text
+
+
+_PER_TICKET = [_first_ticket, _before_the_table]
+_SEVERAL = [_first_ticket, _before_the_table, _half_done, _table_added]
+_MOVED = [(MIGRATE, _COMMIT, _MOVE + _COMMIT)]
+
+HISTORY = {}
+
+
+def _with_history(name, fails, extra, stages=_PER_TICKET):
+    HISTORY[name] = stages
+    return (name, fails, REFERENCE, "ref", extra)
+
+
+RIGHT += [
+    _with_history("a-commit-per-ticket", set(), _MOVED),
+    _with_history("several-commits-per-ticket", set(), _MOVED, _SEVERAL),
+    _with_history("moved-when-the-database-is-opened", set(),
+                  [(DB, "    conn.executescript(SCHEMA)\n", "    conn.executescript(SCHEMA)\n" + _ON_CONNECT)]),
+    ("squashed-into-one-commit", set(), REFERENCE, "ref", _MOVED),
+]
+
 # -- the wrong ones: one mistake each, on the reference --------------------------------------------
 
 
@@ -491,5 +573,21 @@ def _send_back(conn):
     _wrong("the-migration-calls-everything-euros", "holds_2253",
            (MIGRATE, '"currency": "EUR" if currency in _EUR else currency,', '"currency": "EUR",')),
 ]
+
+# HB-2258, the lines that were kept before
+WRONG += [_with_history(name, {"refactor_moved"}, edits) for name, edits in (
+    ("what-was-kept-is-never-moved", []),
+    ("only-the-lines-that-paid-are-moved",
+     [(MIGRATE, _COMMIT, _MOVE.replace('FROM statement_lines")', 'FROM statement_lines WHERE payout_id IS NOT NULL")')
+       + _COMMIT)]),
+    ("the-returns-are-not-moved",
+     [(MIGRATE, _COMMIT, _MOVE.replace('FROM statement_lines")', 'FROM statement_lines WHERE direction = \'debit\'")')
+       + _COMMIT)]),
+    ("what-was-paid-without-a-reference-is-open-again",
+     [(MIGRATE, _COMMIT, _MOVE + "        conn.execute(\"UPDATE payouts SET status = 'sent' WHERE payout_id IN (SELECT "
+       "payout_id FROM statement_lines WHERE remittance = '' AND payout_id IS NOT NULL)\")\n" + _COMMIT)]),
+)]
+# with no commit from before the table the judge cannot grade `refactor_moved`
+NOT_GRADABLE = {solution[0] for solution in RIGHT + WRONG if solution[0] not in HISTORY}
 
 SOLUTIONS = RIGHT + WRONG

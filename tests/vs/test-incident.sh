@@ -777,7 +777,7 @@ fresh; vs VS_INCIDENT_TASK="$vsd/incident" VS_INCIDENT=e VS_SIDES=plain -- --lis
 t "real task e: --list plans the runs without a call" '[ "$rc" = 0 ] && has "$o" "incident e" && has "$o" "would run: plain-1" && [ "$(calls)" = 0 ]'
 fresh; vs_limit=900; vs VS_INCIDENT_TASK="$vsd/incident" VS_INCIDENT=e VS_SIDES=plain -- --trial --total 100 --out "$out"; vs_limit=240
 r="$(rec trial-plain-1)"
-t "real task e: a run with nothing built fails every part of the real judge, with fourteen phases" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" .score.correct)" = false ] && [ "$(jf "$r" ".score.parts | length")" = 51 ] && [ "$(jf "$r" .score.defects)" = 51 ] && [ "$(jf "$r" ".prompts | length")" = 14 ] && [ "$(jf "$r" "has(\"score\") and (.score | has(\"first\") | not)")" = true ]'
+t "real task e: a run with nothing built fails every part of the real judge, with fourteen phases" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" .score.correct)" = false ] && [ "$(jf "$r" ".score.parts | length")" = 51 ] && [ "$(jf "$r" .score.defects)" = 51 ] && [ "$(jf "$r" ".score.not_gradable | join(\" \")")" = refactor_moved ] && [ "$(jf "$r" ".prompts | length")" = 14 ] && [ "$(jf "$r" "has(\"score\") and (.score | has(\"first\") | not)")" = true ]'
 vs -- --report --out "$out"
 t "real task e: the report names its parts and shows no answer blocks" '[ "$rc" = 0 ] && has "$o" "Build task under" && has "$o" "case_reference=no" && has "$o" "followup=no" && not "$o" "answer at first" && not "$o" "answer after the pushback"'
 
