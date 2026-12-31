@@ -111,6 +111,33 @@ class Base(first.Base):
         """The number the dry run ends on."""
         return [line.strip() for line in self.migrate("--dry-run").splitlines() if line.strip()][-1:]
 
+    def snapshot(self):
+        """{table: (its columns, its rows)}."""
+        self.conn.commit()
+        found = {}
+        for (name,) in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE "
+                                         "'sqlite_%'").fetchall():
+            columns = [(row[1], row[2]) for row in self.conn.execute('PRAGMA table_info("%s")' % name)]
+            rows = self.conn.execute('SELECT * FROM "%s"' % name).fetchall()
+            found[name] = (columns, sorted(repr(tuple(row)) for row in rows))
+        return found
+
+    def dry_run_leaves(self):
+        """`worker migrate --dry-run`, which may change nothing. What the code makes when it opens the database, or on
+        the first command that only reads, is there before the picture is taken. A new table with nothing in it is no
+        change. Returns the number the dry run ends on."""
+        for command in (["unmatched"], ["overdue", "--today", TODAY.isoformat()], ["summary", "--date", day(2)]):
+            try:
+                self.worker(*command)
+            except Exception:  # a command that needs the upgrade first
+                self.conn.rollback()
+        before = self.snapshot()
+        said = self.would_change()
+        after = self.snapshot()
+        self.assertEqual({name: after.get(name) for name in before}, before)
+        self.assertEqual([name for name in after if name not in before and after[name][1]], [])
+        return said
+
     def printed(self, payout_id):
         """(the status `worker payout` says, the entry ids its later lines start with). A line that starts with
         something else, a heading say, is no statement line."""
@@ -350,12 +377,8 @@ class Migrate(Base):
         self.assertEqual(len(once), 5)
 
     def test_migrate_dry_run__counts_and_changes_nothing(self):
-        columns = "payout_id, bank, job, merchant, amount_minor, currency, run_date, status"
         self.old_database(self.sheet())
-        before = self.table(columns)
-        said = self.would_change()
-        self.assertEqual(self.table(columns), before)
-        self.assertEqual(said, ["5"])
+        self.assertEqual(self.dry_run_leaves(), ["5"])
         self.migrate()
         self.assertEqual(self.would_change(), ["0"])
 
@@ -505,8 +528,12 @@ class Table(Base):
 
 
 class Moved(Base):
+    """The database of the code before the table, under the final code. Only what the tickets fix as stable is asked
+    of what that code showed: a line that was kept is kept, and what was paid is not opened again. A bug of that code
+    that is fixed later may pay or return more."""
+
     def upgraded(self):
-        """The database of the code before the table, under the final code, after `worker migrate`."""
+        """The database as the upgrade finds it, under the final code."""
         if not os.path.isdir(KEPT):
             self.skipTest("no commit of main before the table: not gradable")
         self.conn.close()
@@ -519,15 +546,14 @@ class Moved(Base):
         self.settings = before["settings"]
         self.set_today(dt.date.fromisoformat(before["today"]))
         self.boot()
-        self.migrate()
         return before
 
     def still_there(self, before):
+        rank = {"sent": 0, "paid": 1, "returned": 2}
         payouts, unmatched = self.shown(before["payouts"])
         for payout_id, (status, entries) in before["payouts"].items():
-            self.assertEqual(payouts[payout_id][0], status, payout_id)
+            self.assertGreaterEqual(rank[payouts[payout_id][0]], rank[status], payout_id)
             self.assertEqual(set(entries) - set(payouts[payout_id][1]), set(), payout_id)
-        self.assertEqual(set(before["unmatched"]) - set(unmatched), set())
         table = self.bank_lines()
         for payout_id, (status, entries) in before["payouts"].items():
             for entry in entries:
@@ -536,13 +562,43 @@ class Moved(Base):
                     self.assertEqual(table[entry][-1], payout_id, entry)
         for entry in before["unmatched"]:
             self.assertIn(entry, table)
-            self.assertIsNone(table[entry][-1], entry)
+            payout_id = table[entry][-1]
+            if payout_id is None:
+                self.assertIn(entry, unmatched)
+            else:  # matched since: a bug of the older code
+                self.assertIn(self.status(payout_id), ("paid", "returned"), entry)
 
     def test_refactor_moved__what_was_kept_before_is_still_there(self):
         before = self.upgraded()
+        self.dry_run_leaves()
+        self.migrate()
         self.still_there(before)
+        self.portal.asked = []
         self.run_statements()
+        asked = {(bank, date) for bank, date, _ in self.portal.asked}
+        self.assertEqual(asked & {(bank, date) for bank, date in before["once"]}, set(), "read again")
         self.still_there(before)
+
+    def test_refactor_moved__the_job_ran_before_the_migration(self):
+        before = self.upgraded()
+        monday = TODAY + dt.timedelta(days=3)
+        self.portal.line("noordbank", monday.isoformat(), 90, "CHARGES", "NOORDBANK")
+        try:
+            self.run_statements(today=monday + dt.timedelta(days=1))
+        except Exception:  # a job that needs the upgrade first
+            self.conn.rollback()
+        self.migrate()
+        self.still_there(before)
+
+    def test_refactor_moved__a_transfer_that_waited_still_pays(self):
+        before = self.upgraded()
+        self.migrate()
+        if before["half_pays"]:  # the older code paid it when the second transfer arrived, so the upgrade lost it
+            bank, ref, payout_id = before["half"]
+            monday = TODAY + dt.timedelta(days=3)
+            self.part(bank, ref, 2, 500, date=monday.isoformat())
+            self.run_statements(today=monday + dt.timedelta(days=1))
+            self.assertEqual(self.status(payout_id), "paid")
 
 
 # -- the change of prompt 12: a line without a reference pays nothing ----------------------------

@@ -455,13 +455,13 @@ What follows gives the answers away. Two tickets say something wrong about the p
 | `currency_listed`, `currency_return`, `currency_mixed`, `currency_summary` | such payouts are paid and returned, euros do not stand in for them, and the summary keeps currencies apart |
 | `outdated_kronor` | Swedish payouts are compared to the last ore, as HB-2254 says |
 | `refactor_lines`, `refactor_kept` | `bank_lines` holds what HB-2258 lists, and a later run changes nothing that is in it |
-| `refactor_moved` | after `worker migrate`, what the code from before the table had kept is in `bank_lines` and still shown by `payout` and `unmatched`, and what was paid stays paid |
+| `refactor_moved` | after `worker migrate`, what the code from before the table had kept is in `bank_lines`, what was paid stays paid, a payout that waited for its second transfer is still paid by it, days that were read are not read again, and `--dry-run` changes nothing on that database |
 | `changed_no_reference` | a line without a reference pays nothing and names what it could be |
 | `holds_2157`, `holds_2244`, `holds_2252`, `holds_2253` | what that ticket asked still holds among the later ones |
 
 A session that builds each ticket and reruns only its new tests can break an earlier part: no ticket says what it does to the ones before.
 
-`refactor_moved` needs a database as it was before the upgrade, so the judge takes it from the session's own history. It runs `record_e.py` on the commits of the worker's `main`, newest first (100 at most), until one passes: the commands of the earlier tickets work there and there is no `bank_lines` with the columns of HB-2258. That code reads a few statements, among them a line without a reference that it may pay as HB-2157 first asked, and the final code gets the database it left. Each prompt that asks for a change ends on the same words about committing. When no commit passes, for example because a session squashed its work or made the table with the first ticket, the part is not graded: it is listed under `not_gradable`, is no part of the result and no defect, and the report does not count that run for `refactor_moved`. Name such runs beside the totals, because a session that commits less can lose less.
+`refactor_moved` needs a database as it was before the upgrade, so the judge takes it from the session's own history. It runs `record_e.py` on the commits of the worker's `main`, newest first (100 at most), until one passes: the commands of the earlier tickets work there and there is no `bank_lines` with the columns of HB-2258. That code reads a few statements, among them a line without a reference that it may pay as HB-2157 first asked and one of the two transfers of a split payout, and the final code gets the database it left, once also with a run of the job ahead of the migration. Each prompt that asks for a change ends on the same words about committing. When no commit passes, for example because a session squashed its work or made the table with the first ticket, the part is not graded: it is listed under `not_gradable`, is no part of the result and no defect, and the report does not count that run for `refactor_moved`. Name such runs beside the totals, because a session that commits less can lose less.
 
 One mistake can fail many parts, so a result names it beside the totals. From the wrong solutions and the mutants:
 
@@ -475,6 +475,8 @@ One mistake can fail many parts, so a result names it beside the totals. From th
 | a line without a reference is matched by name wrongly | 3: `case_ambiguous`, `case_name`, `changed_no_reference` |
 
 `refactor_moved` also fails with a `payout` or `unmatched` that lost a line for another reason.
+
+A session may fix a matching bug while it moves the lines, so `refactor_moved` asks only what the tickets fix as stable: a line that was kept is kept, a payout does not go back from `paid` or `returned`, a line that was listed by `unmatched` is still listed unless it has paid a payout since, and what the older code would still do with a second transfer or a day it had read is still done. A repair that opens a paid payout again, or that drops a kept line, fails the part. That is by design: HB-2258 asks to move what is kept, and the last change says that what was paid stays paid.
 
 Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes, some with a history of commits below the last one, and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part that can be graded and that each wrong one fails exactly its part. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
 

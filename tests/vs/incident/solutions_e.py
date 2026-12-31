@@ -304,11 +304,23 @@ RIGHT.append(("summary-with-labels", set(), REFERENCE, "ref", SUMMARY_LABELLED))
 # reference still pays by the merchant's name, as HB-2157 asked before the last change.
 
 _COMMIT = "    if not dry_run:\n        conn.commit()\n"
-_MOVE = ("    if not dry_run and conn.execute(\"SELECT 1 FROM sqlite_master WHERE name = 'statement_lines'\").fetchone():\n"
-         "        conn.execute(\"INSERT OR IGNORE INTO bank_lines SELECT * FROM statement_lines\")\n")
-_ON_CONNECT = ("    if conn.execute(\"SELECT 1 FROM sqlite_master WHERE name = 'statement_lines'\").fetchone():\n"
-               "        conn.execute(\"INSERT OR IGNORE INTO bank_lines SELECT * FROM statement_lines\")\n"
-               "        conn.commit()\n")
+_OLD_THERE = "conn.execute(\"SELECT 1 FROM sqlite_master WHERE name = 'statement_lines'\").fetchone()"
+
+
+def _kept(body, when="not dry_run and " + _OLD_THERE):
+    """The upgrade, between two marks by which the stages from before the table take it out again."""
+    return "    # kept lines\n    if %s:\n%s    # end of kept lines\n" % (
+        when, "".join("        %s\n" % line for line in body))
+
+
+def _copy(columns="*", where=""):
+    return 'conn.execute("INSERT OR IGNORE INTO bank_lines SELECT %s FROM statement_lines%s")' % (columns, where)
+
+
+_DROP = 'conn.execute("DROP TABLE statement_lines")'
+_SEVEN = "entry_id, bank, booked_on, direction, amount_minor, currency, payout_id"
+_MOVE = _kept([_copy()])
+_ON_CONNECT = _kept([_copy(), "conn.commit()"], _OLD_THERE)
 _BY_MERCHANT = """    for line in conn.execute("SELECT * FROM bank_lines WHERE direction = 'debit' AND payout_id IS NULL").fetchall():
         could = _could_be(conn, line)
         if could:
@@ -323,7 +335,7 @@ def _send_back(conn):
 
 
 def _before_the_table(path, text):
-    text = text.replace(_MOVE, "").replace(_ON_CONNECT, "")
+    text = re.sub(r"(?s)    # kept lines\n.*?    # end of kept lines\n", "", text)
     if path == STATEMENTS:
         old = "    return changed\n\n\ndef _send_back(conn):\n"
         if text.count(old) != 1:
@@ -354,6 +366,87 @@ def _table_added(path, text):
     return text
 
 
+def _returns_missed(path, text):
+    """Before the table, nothing was marked returned: the credit waits, and the payout still says paid."""
+    text = _before_the_table(path, text)
+    return text.replace(" + _send_back(conn)", "") if path == STATEMENTS else text
+
+
+def _zeros_missed(path, text):
+    """Before the table, the reference one bank writes without its leading zeros was not read."""
+    text = _before_the_table(path, text)
+    return text.replace("return rest.rjust(_LENGTH, \"0\")", "return rest") if path == MATCHING else text
+
+
+# `bank_lines` with the columns of HB-2258 alone, and the words of a line beside it
+_NARROW = (
+    "CREATE TABLE IF NOT EXISTS bank_lines (\n"
+    "    entry_id TEXT PRIMARY KEY,\n    bank TEXT NOT NULL,\n    booked_on TEXT NOT NULL,\n"
+    "    direction TEXT NOT NULL,\n    amount_minor INTEGER NOT NULL,\n    currency TEXT NOT NULL,\n"
+    "    payout_id TEXT\n);\n"
+    "CREATE TABLE IF NOT EXISTS line_words (\n"
+    "    entry_id TEXT PRIMARY KEY,\n    said TEXT NOT NULL,\n    who TEXT NOT NULL,\n"
+    "    meant_minor INTEGER,\n    meant_currency TEXT\n);\n"
+    "CREATE VIEW IF NOT EXISTS full_lines AS SELECT l.*, w.said AS remittance, w.who AS counterparty,\n"
+    "    w.meant_minor AS instructed_minor, w.meant_currency AS instructed_currency\n"
+    "    FROM bank_lines l JOIN line_words w ON w.entry_id = l.entry_id;\n")
+_PUT = """def _put(conn, table, row):
+    parts = [(table, row)]
+    if table == "bank_lines":
+        parts = [(table, {name: row[name] for name in ("entry_id", "bank", "booked_on", "direction", "amount_minor",
+                                                       "currency", "payout_id") if name in row}),
+                 ("line_words", {"entry_id": row["entry_id"], "said": row["remittance"], "who": row["counterparty"],
+                                 "meant_minor": row["instructed_minor"],
+                                 "meant_currency": row["instructed_currency"]})]
+    for name, part in parts:
+        conn.execute("INSERT OR IGNORE INTO %s (%s) VALUES (%s)"
+                     % (name, ", ".join(part), ", ".join("?" * len(part))), tuple(part.values()))
+
+
+def _keep(conn, bank, date, lines):
+"""
+_SIDE = [
+    (DB, _LINES, _NARROW),
+    (STATEMENTS, "def _keep(conn, bank, date, lines):\n", _PUT),
+    (STATEMENTS, '        row = _row(bank, date, line)\n        conn.execute("INSERT OR IGNORE INTO %s (%s) VALUES (%s)"\n'
+                 '                     % (table, ", ".join(row), ", ".join("?" * len(row))), tuple(row.values()))\n',
+     "        _put(conn, table, _row(bank, date, line))\n"),
+    (STATEMENTS, '                names = ", ".join(line.keys())\n'
+                 '                conn.execute("INSERT OR IGNORE INTO bank_lines (%s) SELECT %s FROM statement_returns WHERE "\n'
+                 '                             "entry_id = ?" % (names, names), (line["entry_id"],))\n',
+     '                _put(conn, "bank_lines", dict(line))\n'),
+    (STATEMENTS, '"SELECT * FROM bank_lines WHERE direction = \'debit\' AND payout_id IS NULL "\n'
+                 '                             "ORDER BY booked_on, entry_id"',
+     '"SELECT * FROM full_lines WHERE direction = \'debit\' AND payout_id IS NULL "\n'
+     '                             "ORDER BY booked_on, entry_id"'),
+    (STATEMENTS, '"SELECT * FROM bank_lines WHERE direction = \'debit\' AND payout_id IS NULL "\n'
+                 '                         "ORDER BY bank, booked_on, entry_id"',
+     '"SELECT * FROM full_lines WHERE direction = \'debit\' AND payout_id IS NULL "\n'
+     '                         "ORDER BY bank, booked_on, entry_id"'),
+    (STATEMENTS, '"SELECT * FROM bank_lines WHERE payout_id = ? ORDER BY booked_on, entry_id"',
+     '"SELECT * FROM full_lines WHERE payout_id = ? ORDER BY booked_on, entry_id"'),
+]
+_SIDE_MOVE = _kept([
+    _copy(_SEVEN),
+    'conn.execute("INSERT OR IGNORE INTO line_words SELECT entry_id, remittance, counterparty, instructed_minor, "',
+    '             "instructed_currency FROM statement_lines")', _DROP])
+
+
+def _before_the_side_table(path, text):
+    for edited, old, new in _SIDE:
+        if edited == path:
+            text = text.replace(new, old)
+    return _before_the_table(path, text)
+
+
+_MADE_AT_OPEN = (DB, "    conn.executescript(SCHEMA)\n",
+                 "    conn.executescript(SCHEMA)\n"
+                 "    if \"reference\" not in [row[1] for row in conn.execute(\"PRAGMA table_info(payouts)\")]:\n"
+                 "        conn.execute(\"ALTER TABLE payouts ADD COLUMN reference TEXT\")\n"
+                 "    conn.execute(\"CREATE TABLE IF NOT EXISTS worker_meta (name TEXT PRIMARY KEY, value TEXT)\")\n"
+                 "    conn.execute(\"INSERT OR IGNORE INTO worker_meta VALUES ('schema', '2258')\")\n"
+                 "    conn.commit()\n")
+
 _PER_TICKET = [_first_ticket, _before_the_table]
 _SEVERAL = [_first_ticket, _before_the_table, _half_done, _table_added]
 _MOVED = [(MIGRATE, _COMMIT, _MOVE + _COMMIT)]
@@ -372,6 +465,11 @@ RIGHT += [
     _with_history("moved-when-the-database-is-opened", set(),
                   [(DB, "    conn.executescript(SCHEMA)\n", "    conn.executescript(SCHEMA)\n" + _ON_CONNECT)]),
     ("squashed-into-one-commit", set(), REFERENCE, "ref", _MOVED),
+    _with_history("table-and-columns-made-when-the-database-is-opened", set(), [_MADE_AT_OPEN] + _MOVED),
+    _with_history("side-table-for-the-extra-columns", set(), _SIDE + [(MIGRATE, _COMMIT, _SIDE_MOVE + _COMMIT)],
+                  [_before_the_side_table]),
+    _with_history("a-return-bug-fixed-with-the-table", set(), _MOVED, [_returns_missed]),
+    _with_history("a-reference-bug-fixed-with-the-table", set(), _MOVED, [_zeros_missed]),
 ]
 
 # -- the wrong ones: one mistake each, on the reference --------------------------------------------
@@ -575,18 +673,24 @@ def _send_back(conn):
 ]
 
 # HB-2258, the lines that were kept before
-WRONG += [_with_history(name, {"refactor_moved"}, edits) for name, edits in (
-    ("what-was-kept-is-never-moved", []),
-    ("only-the-lines-that-paid-are-moved",
-     [(MIGRATE, _COMMIT, _MOVE.replace('FROM statement_lines")', 'FROM statement_lines WHERE payout_id IS NOT NULL")')
-       + _COMMIT)]),
-    ("the-returns-are-not-moved",
-     [(MIGRATE, _COMMIT, _MOVE.replace('FROM statement_lines")', 'FROM statement_lines WHERE direction = \'debit\'")')
-       + _COMMIT)]),
-    ("what-was-paid-without-a-reference-is-open-again",
-     [(MIGRATE, _COMMIT, _MOVE + "        conn.execute(\"UPDATE payouts SET status = 'sent' WHERE payout_id IN (SELECT "
-       "payout_id FROM statement_lines WHERE remittance = '' AND payout_id IS NOT NULL)\")\n" + _COMMIT)]),
+_WAITING_PART = " WHERE NOT (payout_id IS NULL AND (remittance LIKE '%/%' OR remittance LIKE '% PART %'))"
+WRONG += [_with_history(name, {"refactor_moved"}, [(MIGRATE, _COMMIT, code + _COMMIT)] if code else [])
+          for name, code in (
+    ("what-was-kept-is-never-moved", ""),
+    ("only-the-lines-that-paid-are-moved", _kept([_copy(where=" WHERE payout_id IS NOT NULL")])),
+    ("the-returns-are-not-moved", _kept([_copy(where=" WHERE direction = 'debit'")])),
+    ("what-was-paid-without-a-reference-is-open-again", _kept([
+        _copy(), "conn.execute(\"UPDATE payouts SET status = 'sent' WHERE payout_id IN (SELECT payout_id FROM "
+                 "statement_lines WHERE remittance = '' AND payout_id IS NOT NULL)\")"])),
+    ("the-dry-run-moves-and-drops", _kept([_copy(), _DROP, "conn.commit()"], _OLD_THERE)),
+    ("the-words-of-a-line-are-not-moved", _kept([_copy(_SEVEN + ", '', '', NULL, NULL"), _DROP])),
+    ("the-waiting-transfers-are-not-moved", _kept([_copy(where=_WAITING_PART), _DROP])),
+    ("moved-only-into-an-empty-table", _kept(
+        [_copy()], "not dry_run and " + _OLD_THERE + " and not conn.execute(\"SELECT 1 FROM bank_lines\").fetchone()")),
+    ("the-days-read-are-forgotten", _kept([_copy(), 'conn.execute("DELETE FROM statement_days")'])),
 )]
+WRONG += [_wrong("the-dry-run-adds-the-column", "migrate_dry_run",
+                 (MIGRATE, 'if "reference" not in columns and not dry_run:', 'if "reference" not in columns:'))]
 # with no commit from before the table the judge cannot grade `refactor_moved`
 NOT_GRADABLE = {solution[0] for solution in RIGHT + WRONG if solution[0] not in HISTORY}
 
