@@ -6,7 +6,7 @@ Back to the [README](../README.md). Next: [troubleshooting](troubleshooting.md).
 
 **The reading so far.** Where plain Claude Code already gets something right, the kit added cost and no measured gain. Where plain got something wrong, the measured gains come with a rule about damaged data: on the [second incident](#the-investigation-task-the-second-incident) the kit with a rule about damaged data repaired that data in 18 of 18 runs and plain in 3 of 18. Without that rule the kit was no better than plain there, and cost more. On the [third incident](#the-investigation-task-the-third-incident) the kit's fix passed the hidden tests in 5 of 6 runs and plain's in 0 of 6, but that is one part of a run: the rule counts fully correct runs, both sides had none as first scored, and so it says no difference seen. [A later set](#the-investigation-task-the-planned-set-the-result) on the second incident showed the difference again (plain 0 of 6, the kit 5 of 6); plain with only the rule got 4 of 6, which the decision rule written beforehand calls undecided. [A follow-up set](#the-investigation-task-the-planned-follow-up-the-result) with 12 new runs a side gave, as first scored, 5 of 12 for the kit, 10 of 12 for the kit without review and 9 of 12 for plain with the rule. By the rule written beforehand that is a difference against the review, and no difference seen between the kit and the rule alone. Nine runs rewrote one existing test to a new call form. With that test not counted, a reading by hand, the counts are 10, 12 and 11. All of this is one incident. [A set on a fourth incident](#the-investigation-task-the-fourth-incident-the-result), planned beforehand, gave 0 of 10 for plain and 10 of 10 for plain with the rule, the kit and the kit without review. By its rules the kit and plain with the rule are both better than plain, with no difference seen between the three. It is one incident, one seed, one model (Opus 5.6), and the instructions for building that incident asked for the kind of damage the rule is about. On the first incident, run without the rule, no fix on any side gave a way to put the set-aside bookings through again, and no prompt asked in so many words to repair them. A second hidden test, on transfers that had waited for weeks, passed in 1 of 6 plain runs, 2 of 6 kit runs and 3 of 3 runs of the kit without its review step (3 runs, no verdict). On the eight tickets, both sides left EUR figures a few cents off after returns in parts, so that the EUR books do not come to zero, under a rule that [can be read both ways](#screening-result-of-the-long-task).
 
-**Long work across sessions is barely measured.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run there reached [compaction](glossary.md#compaction), a second session or a handoff. No run of the later measurements reached compaction either, and the longest session on this page took 1113 seconds, about 19 minutes. The one measurement across sessions reported here is [a first look](#work-over-several-sessions-a-first-look) with one chain per side, too few for a verdict, and neither `handoff` nor `pickup` was called in it.
+**Long work across sessions is barely measured.** Every run in both comparisons and in the exploratory set was one session of at most 391 seconds, about six and a half minutes. No run there reached [compaction](glossary.md#compaction), a second session or a handoff. No run of the later measurements before [the larger build task](#the-build-task-made-larger-the-trial) reached compaction either, and the longest session among them took 1113 seconds, about 19 minutes. The longest session on this page is a trial run of that task, 1944 seconds, about 32 minutes; whether a run of it reached compaction is not reported here. The one measurement across sessions reported here is [a first look](#work-over-several-sessions-a-first-look) with one chain per side, too few for a verdict, and neither `handoff` nor `pickup` was called in it.
 
 **On this page**
 
@@ -1500,7 +1500,7 @@ What the trial does say, with the limit that it is one run per side: on a featur
 
 ## The build task, made larger: the plan
 
-**Written before any run on the larger task.** It changes parts of [the first plan](#the-build-task-the-plan). What it does not change still holds.
+**Written before any run on the larger task.** It changes parts of [the first plan](#the-build-task-the-plan). What it does not change still holds. [The trial](#the-build-task-made-larger-the-trial) of it ran since.
 
 **What changed and why.** The trial on the 21-part task showed no defect on any side with a score, so by the stop rule published beforehand the task was made larger. Task `e` is now one session of fourteen prompts that takes five tickets in a row (HB-2157, HB-2244, HB-2252, HB-2253, HB-2258), graded on 52 parts. [The description of the task](../CONTRIBUTING.md#task-e-a-feature-to-build) lists them.
 
@@ -1545,3 +1545,23 @@ This holds only while no counted run has started. After that, the first counted 
 
 **Limits of the judge.** It reads the printed lines by a stated rule, and two behaviours are not graded because no ticket states them plainly. One mistake can also fail many parts. All of this is in [the description of the task](../CONTRIBUTING.md#task-e-a-feature-to-build). The task is still one task, one seed and one model, and it was made larger after the trial result was known. The maintainers state that the builder and the reviewers of the larger task worked under the instruction not to open the files that hold the sides' texts; the repo holds no record of this. [The description of the task](../CONTRIBUTING.md#task-e-a-feature-to-build) lists what the builder of the first version of task `e` saw of them.
 
+## The build task, made larger: the trial
+
+The uncounted trial of [the restated plan](#the-build-task-made-larger-the-plan) ran on 2026-12-31 from commit `aed4e671`: one run per side on seed 1, fourteen prompts in one session, `claude-opus-5-6` at medium effort. It ran on Claude Code 2.1.358 with the override the first plan names, so every record carries the `cli_unmeasured` mark. It cost $31.21. Spending on this task is now $42.47 of the $300.
+
+| Side | Parts right | Cost | Time | Helper agents |
+|---|---|---|---|---|
+| plain | 51 of 51 | $6.85 | 1082 s | none |
+| kit without review | 51 of 51 | $6.35 | 1021 s | none |
+| kit | 51 of 51 | $9.01 | 1607 s | 4 reviewer starts (prompts 2, 6, 7, 10) |
+| `kit-next` | 51 of 51 | $9.01 | 1944 s | 5 reviewer starts (prompts 2, 6, 7, 10, 13) |
+
+All four runs were valid and had no defect. Each was graded on 51 of the 52 parts: `refactor_moved` was not gradable on any side, and by the plan a part that cannot be graded is no defect. No part failed, so there was nothing to check by hand.
+
+**No counted set starts.** By the stop rule of the plan, plain having no defect in the new trial means the task is still too easy to show a difference. The money rule would have allowed the set: the mean of $7.80 per run times 24, plus the $42.47 spent, is $229.75 on the unrounded figures, under $268.75. The set stops on the first rule alone.
+
+**What it shows, and what it does not.** One run per side is not a verdict on any pair. In this trial the kit run cost about 32% more than the plain run and took about 49% longer, with the same result. The run of the kit without review cost about 7% less than the plain run. With one run each these are observations, not findings.
+
+On larger build work, plain had no mistake scored twice before on this page: on the [long task](#screening-result-of-the-long-task) (6 of 6 runs) and in [the trial of the smaller version of this task](#the-build-task-the-trial). This trial is the third such result. The [chain of eight tickets](#work-over-several-sessions-a-first-look) is not one of them: plain passed every ticket there and failed 4 of 53 checks on standing rules.
+
+**Next.** A verdict on any pair needs a task on which plain fails. No such task is planned in the pull request that adds this section.
