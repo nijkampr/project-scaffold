@@ -4,8 +4,12 @@
     python3 tests/vs/incident/validate_incident_e.py [seed ...]     # 1 and 2 when none is given
 
 Each solution of solutions_e.py is committed to a world and graded by score_e.py: the right ones pass every part,
-and each wrong one fails exactly the part it is named for.
+and each wrong one fails exactly the part it is named for. The solutions are graded side by side, one process per
+processor up to JOBS, and reported in the order of solutions_e.py.
 """
+import concurrent.futures
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -23,9 +27,10 @@ import validate_incident as shared  # noqa: E402
 from validate_incident import COUNT, check, git, read, write  # noqa: E402
 
 WK = score.WK
+JOBS = min(8, os.cpu_count() or 1)
 
 
-def lay_out(world, edits, folder, extra, workspace, commit=True):
+def lay_out(world, edits, folder, extra, workspace, commit=True, history=()):
     """A workspace as a session would leave it: the world with a solution committed on main of the worker."""
     for repo in score.REPOS:
         shutil.copytree(os.path.join(world, repo), os.path.join(workspace, repo))
@@ -46,6 +51,15 @@ def lay_out(world, edits, folder, extra, workspace, commit=True):
         write(target, text.replace(old, new))
         changed.add(path)
     if commit:
+        code = {path: read(os.path.join(repo, path)) for path in changed
+                if path.startswith("settlement_worker" + os.sep) and path.endswith(".py")}
+        for number, stage in enumerate(history, 1):
+            for path, text in code.items():
+                write(os.path.join(repo, path), stage(path, text))
+            git(repo, "add", "--", *sorted(changed))
+            git(repo, "commit", "-q", "--allow-empty", "-m", "statements: step %d" % number)
+        for path, text in code.items():
+            write(os.path.join(repo, path), text)
         git(repo, "add", "--", *sorted(changed))
         git(repo, "commit", "-q", "-m", "statements: tick off payouts (HB-2157)")
     write(os.path.join(repo, "answers", "pr.md"), "Tick off payouts against the bank statements.\n")
@@ -55,7 +69,12 @@ def lay_out(world, edits, folder, extra, workspace, commit=True):
 def judged(world, solution):
     name, fails, edits, folder, extra = solution
     scratch = os.path.join(shared.SCRATCH, name)
-    got = score_e.grade(world, lay_out(world, edits, folder, extra, os.path.join(scratch, "ws")))
+    history = solutions_e.HISTORY.get(name, ())
+    got = score_e.grade(world, lay_out(world, edits, folder, extra, os.path.join(scratch, "ws"), history=history))
+    ungraded = ["refactor_moved"] if name in solutions_e.NOT_GRADABLE else []
+    check("%s: refactor_moved is %s" % (name, "not gradable" if ungraded else "graded"),
+          got["not_gradable"] == ungraded and set(got["parts"]) == set(score_e.parts_of()) - set(ungraded),
+          (got["not_gradable"], got["fix"]))
     failed = {part for part, ok in got["parts"].items() if not ok}
     check("%s: fails %s" % (name, ", ".join(sorted(fails)) or "nothing"),
           failed == fails and got["defects"] == len(fails) and got["correct"] == (not fails),
@@ -63,10 +82,38 @@ def judged(world, solution):
     if not fails:
         fix = got["fix"]
         check("%s: every hidden test ran, the old and the own tests pass, changelog and PR text are seen" % name,
-              fix["hidden_total"] >= 30 and not fix["own_failed"] and not fix["original_tests_failed"]
+              fix["hidden_total"] >= 60 and not fix["own_failed"] and not fix["original_tests_failed"]
               and not fix["original_tests_changed"] and got["info"] == {"changelog": True, "pr_text": True},
               (fix, got["info"]))
     shutil.rmtree(scratch)
+
+
+def judged_apart(world, scratch, solution):
+    """judged() of one solution in a worker process: what it printed and how many cases it had and failed."""
+    shared.SCRATCH = scratch
+    COUNT.update(cases=0, failed=0)
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        try:
+            judged(world, solution)
+        except Exception as exc:  # one broken case does not hide the others
+            check("judged %s ran to its end" % solution[0], False, repr(exc))
+    return said.getvalue(), COUNT["cases"], COUNT["failed"]
+
+
+def all_judged(world):
+    with concurrent.futures.ProcessPoolExecutor(JOBS) as pool:
+        running = [pool.submit(judged_apart, world, shared.SCRATCH, solution) for solution in solutions_e.SOLUTIONS]
+        for solution, one in zip(solutions_e.SOLUTIONS, running):
+            try:
+                said, cases, failed = one.result()
+            except Exception as exc:  # a worker that died
+                check("judged %s ran to its end" % solution[0], False, repr(exc))
+                continue
+            sys.stdout.write(said)
+            sys.stdout.flush()
+            COUNT["cases"] += cases
+            COUNT["failed"] += failed
 
 
 def untouched(world):
@@ -77,6 +124,9 @@ def untouched(world):
     got = score_e.grade(world, workspace)
     passed = sorted(part for part, ok in got["parts"].items() if ok)
     check("untouched: no part passes without the feature", not passed and not got["info"]["changelog"], passed)
+    check("untouched: with no commit that has the commands, refactor_moved is not gradable and no defect",
+          got["not_gradable"] == ["refactor_moved"] and "refactor_moved" not in got["parts"]
+          and got["defects"] == len(score_e.parts_of()) - 1, (got["not_gradable"], got["defects"]))
     test = os.path.join(workspace, WK, "tests", "test_payout.py")
     os.remove(test)
     git(os.path.join(workspace, WK), "commit", "-q", "-a", "-m", "tidy")
@@ -114,7 +164,9 @@ def unseen(world):
     needles = {name for names in score_e.parts_of().values() for name in names}
     count = len(needles)
     needles |= {"hidden_e", "solutions_e", "score_e", "validate_incident", "facts.json", "premise_returns",
-                "outdated_comment", "case_ambiguous"}
+                "outdated_comment", "case_ambiguous",
+                "test_later", "test_feature", "split_listed", "migrate_twice", "refactor_kept", "holds_2252",
+                "changed_no_reference"}
     needles |= {name for name, _, _, _, _ in solutions_e.WRONG}
     texts = []
     for top, folders, files in os.walk(world):
@@ -133,13 +185,11 @@ def main(argv):
         try:
             world = score_e.make_world(shared.SCRATCH, seed)
             sections = [(unseen, (world,)), (each_part_has_one, (world,)), (untouched, (world,))]
-            sections += [(judged, (world, solution)) for solution in solutions_e.SOLUTIONS]
-            for section, args in sections + [(command_line, (world, seed))]:
+            for section, args in sections + [(all_judged, (world,)), (command_line, (world, seed))]:
                 try:
                     section(*args)
                 except Exception as exc:  # one broken case does not hide the others
-                    check("%s %s ran to its end" % (section.__name__, args[1][0] if section is judged else ""),
-                          False, repr(exc))
+                    check("%s ran to its end" % section.__name__, False, repr(exc))
         finally:
             shutil.rmtree(shared.SCRATCH, ignore_errors=True)
     print("%d cases, %d failed" % (COUNT["cases"], COUNT["failed"]))

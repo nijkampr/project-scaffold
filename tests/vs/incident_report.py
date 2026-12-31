@@ -207,7 +207,9 @@ def run_lines(name, rec):
             again["commit"], scored(again.get("was_correct")),
             scored((score or {}).get("correct")) if score else "no score"))
     if score:
-        out.append("  correct %s: %s" % ("yes" if score.get("correct") else "no", yes_no(score.get("parts") or {})))
+        left = score.get("not_gradable")
+        out.append("  correct %s: %s%s" % ("yes" if score.get("correct") else "no", yes_no(score.get("parts") or {}),
+                                          "; not gradable: %s" % " ".join(left) if left else ""))
         for label, key in ANSWERS:
             if key not in score:  # a task without answer files
                 continue
@@ -273,9 +275,11 @@ def run_lines(name, rec):
     return out
 
 
-def part_counts(scores):
-    names = sorted({p for s in scores for p in s})
-    return " ".join("%s %d/%d" % (p, sum(bool(s.get(p)) for s in scores), len(scores)) for p in names)
+def part_counts(scores, left_out=()):
+    """left_out: per run, the parts that could not be graded in it. Such a run is not counted for that part."""
+    names = sorted({p for s in scores for p in s} | {p for parts in left_out for p in parts})
+    return " ".join("%s %d/%d" % (p, sum(bool(s.get(p)) for s in scores), len(scores) - sum(p in x for x in left_out))
+                    for p in names)
 
 
 def side_lines(side, runs, spent_invalid, unknown):
@@ -288,7 +292,8 @@ def side_lines(side, runs, spent_invalid, unknown):
         out.append("  spend unknown: %s; no cost per correct result for this side" % ", ".join(unknown))
     if not runs:
         return out
-    out.append("  " + part_counts([r["score"].get("parts") or {} for r in runs]))
+    out.append("  " + part_counts([r["score"].get("parts") or {} for r in runs],
+                                  [r["score"].get("not_gradable") or [] for r in runs]))
     for label, key in ANSWERS:
         blocks = [r["score"].get(key) or {} for r in runs]
         if not any(key in r["score"] for r in runs):

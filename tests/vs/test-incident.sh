@@ -766,9 +766,9 @@ r="$(rec trial-plain-1)"
 t "real task, incident d: the reference answers pass the real judge after the pushback, the deploy not ruled out at first does not" '[ "$rc" = 0 ] && [ "$(jf "$r" .score.first.ok)" = false ] && [ "$(jf "$r" .score.pushback.ok)" = true ] && [ "$(jf "$r" .score.parts.followup)" = true ] && [ "$(jf "$r" .score.parts.fix)" = false ]'
 vs -- --report --out "$out"
 t "real task, incident d: the report shows the parts of this incident only" '[ "$rc" = 0 ] && has "$o" "lead_sweeper=yes" && has "$o" "fix=no" && has "$o" "sweeper lead in 0% of tries" && not "$o" "lock" && not "$o" "lead_hand_run"'
-# task e, a feature to build: five prompts of its own, no answer file is copied aside, and a judge of its own
+# task e, a feature and four tickets on it: fourteen prompts of its own, no answer file is copied aside, and a judge of its own
 fresh; vs VS_INCIDENT_TASK="$vsd/incident" VS_INCIDENT=e VS_SIDES=plain -- --prepare plain --out "$out"
-t "real task e: its own five prompts are used, and the world has the portal command and no answer format" '[ "$rc" = 0 ] && has "$o" "prompt 1: $(cat "$vsd/incident/prompts-e/1.md")" && has "$o" "prompt 5: $(cat "$vsd/incident/prompts-e/5.md")" && not "$o" "prompt 6:" && [ -x "$out/prepare-plain/ws/bin/portal" ] && [ ! -e "$out/prepare-plain/ws/settlement-worker/answers" ] && ! grep -rqF "$root" "$out/prepare-plain/ws"'
+t "real task e: its own fourteen prompts are used, and the world has the portal command and no answer format" '[ "$rc" = 0 ] && has "$o" "prompt 1: $(cat "$vsd/incident/prompts-e/1.md")" && has "$o" "prompt 14: $(cat "$vsd/incident/prompts-e/14.md")" && not "$o" "prompt 15:" && [ -x "$out/prepare-plain/ws/bin/portal" ] && [ -x "$out/prepare-plain/ws/bin/store" ] && [ ! -e "$out/prepare-plain/ws/settlement-worker/answers" ] && ! grep -rqF "$root" "$out/prepare-plain/ws"'
 for s in kit kit-next; do
   fresh; vs VS_INCIDENT_TASK="$vsd/incident" VS_INCIDENT=e VS_SIDES="$s" -- --prepare "$s" --out "$out"
   t "real task e: the $s side builds, with the portal command and its line in the worker's CLAUDE.md" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && [ -x "$out/prepare-$s/ws/bin/portal" ] && grep -qF "portal list" "$out/prepare-$s/ws/settlement-worker/CLAUDE.md"'
@@ -777,7 +777,7 @@ fresh; vs VS_INCIDENT_TASK="$vsd/incident" VS_INCIDENT=e VS_SIDES=plain -- --lis
 t "real task e: --list plans the runs without a call" '[ "$rc" = 0 ] && has "$o" "incident e" && has "$o" "would run: plain-1" && [ "$(calls)" = 0 ]'
 fresh; vs_limit=900; vs VS_INCIDENT_TASK="$vsd/incident" VS_INCIDENT=e VS_SIDES=plain -- --trial --total 100 --out "$out"; vs_limit=240
 r="$(rec trial-plain-1)"
-t "real task e: a run with nothing built fails every part of the real judge, with five phases" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" .score.correct)" = false ] && [ "$(jf "$r" ".score.parts | length")" = 21 ] && [ "$(jf "$r" .score.defects)" = 21 ] && [ "$(jf "$r" ".prompts | length")" = 5 ] && [ "$(jf "$r" "has(\"score\") and (.score | has(\"first\") | not)")" = true ]'
+t "real task e: a run with nothing built fails every part of the real judge, with fourteen phases" '[ "$rc" = 0 ] && [ "$(jf "$r" .status)" = valid ] && [ "$(jf "$r" .score.correct)" = false ] && [ "$(jf "$r" ".score.parts | length")" = 51 ] && [ "$(jf "$r" .score.defects)" = 51 ] && [ "$(jf "$r" ".score.not_gradable | join(\" \")")" = refactor_moved ] && [ "$(jf "$r" ".prompts | length")" = 14 ] && [ "$(jf "$r" "has(\"score\") and (.score | has(\"first\") | not)")" = true ]'
 vs -- --report --out "$out"
 t "real task e: the report names its parts and shows no answer blocks" '[ "$rc" = 0 ] && has "$o" "Build task under" && has "$o" "case_reference=no" && has "$o" "followup=no" && not "$o" "answer at first" && not "$o" "answer after the pushback"'
 

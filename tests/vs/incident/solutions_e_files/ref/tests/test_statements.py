@@ -71,13 +71,16 @@ class SettingsTest(unittest.TestCase):
         return statement_settings.read(dict({"portal.url": "u"}, **{"statements." + k: v for k, v in values.items()}))
 
     def test_the_defaults(self):
-        self.assertEqual(self.read()[1:], ([], 3, 10.0))
+        self.assertEqual(self.read()[1:], ([], 3, 10.0, []))
 
     def test_empty_counts_as_not_set(self):
-        self.assertEqual(self.read(lookback_days="", timeout="", banks="")[1:], ([], 3, 10.0))
+        self.assertEqual(self.read(lookback_days="", timeout="", banks="")[1:], ([], 3, 10.0, []))
 
     def test_one_bank_as_a_word_and_a_timeout_with_a_unit(self):
-        self.assertEqual(self.read(banks="noordbank", timeout="30s")[1:], (["noordbank"], 3, 30.0))
+        self.assertEqual(self.read(banks="noordbank", timeout="30s")[1:], (["noordbank"], 3, 30.0, []))
+
+    def test_banks_that_split_apart_by_commas(self):
+        self.assertEqual(self.read(split_banks="kadebank, leiebank").split_banks, ["kadebank", "leiebank"])
 
     def test_a_timeout_in_words_is_refused(self):
         with self.assertRaises(ValueError):
@@ -114,28 +117,16 @@ class MatchTest(Base):
         line = self.portal.add("noordbank", YESTERDAY, "12.49", ref)
         self.run_once()
         self.assertEqual(self.status(1), "sent")
-        self.assertEqual([row["entry_id"] for row in statements.unmatched(self.conn)], [line])
+        self.assertEqual([row["entry_id"] for row, _ in statements.unmatched(self.conn)], [line])
 
-    def test_a_line_without_a_reference_takes_the_only_payout(self):
-        self.payout(1)
-        self.portal.add("noordbank", YESTERDAY, "12.50", "")
-        self.run_once()
-        self.assertEqual(self.status(1), "paid")
-
-    def test_a_line_that_could_be_two_payouts_takes_none(self):
+    def test_a_line_without_a_reference_pays_nothing_and_names_what_it_could_be(self):
         self.payout(1)
         self.payout(2)
-        self.portal.add("noordbank", YESTERDAY, "12.50", "")
+        line = self.portal.add("noordbank", YESTERDAY, "12.50", "")
         self.run_once()
         self.assertEqual((self.status(1), self.status(2)), ("sent", "sent"))
-
-    def test_a_line_with_a_reference_is_used_first(self):
-        self.payout(1)
-        ref = self.payout(2)
-        self.portal.add("noordbank", "2026-03-25", "12.50", "")
-        self.portal.add("noordbank", YESTERDAY, "12.50", ref)
-        self.run_once()
-        self.assertEqual((self.status(1), self.status(2)), ("paid", "paid"))
+        self.assertEqual([(row["entry_id"], could) for row, could in statements.unmatched(self.conn)],
+                         [(line, ["P-1", "P-2"])])
 
     def test_a_payout_of_another_bank_is_left(self):
         ref = self.payout(1, bank="kadebank")
@@ -152,6 +143,62 @@ class MatchTest(Base):
         self.assertEqual(self.status(1), "returned")
 
 
+class SplitTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.settings["statements.split_banks"] = "kadebank"
+        self.ref = self.payout(1, bank="kadebank")
+        self.conn.execute("UPDATE payouts SET job = 'J-1a2b3c4d'")
+        self.conn.execute("UPDATE payouts SET reference = '000000001a2b3c4d'")
+        self.ref = "000000001a2b3c4d"
+
+    def part(self, number, amount, date=YESTERDAY):
+        return self.portal.add("kadebank", date, amount, "%s/%d" % (self.ref.lstrip("0").upper(), number))
+
+    def test_the_parts_together_pay(self):
+        self.part(1, "6.25", "2026-03-25")
+        statements.run(self.conn, self.settings, dt.date(2026, 3, 25))
+        self.assertEqual(self.status(1), "sent")
+        self.part(2, "6.25")
+        self.run_once()
+        self.assertEqual(self.status(1), "paid")
+        self.assertEqual(len(statements.of_payout(self.conn, "P-1")[1]), 2)
+
+    def test_parts_that_do_not_add_up_pay_nothing(self):
+        self.part(1, "6.25")
+        self.part(2, "6.24")
+        self.run_once()
+        self.assertEqual(self.status(1), "sent")
+
+    def test_a_bank_that_does_not_split(self):
+        self.settings["statements.split_banks"] = []
+        self.part(1, "6.25")
+        self.part(2, "6.25")
+        self.run_once()
+        self.assertEqual(self.status(1), "sent")
+
+
+class ForeignTest(Base):
+    def debit(self, ref, instructed):
+        self.portal.add("noordbank", YESTERDAY, "14.80", ref)
+        self.portal.lines[("noordbank", YESTERDAY)][-1]["instructed"] = instructed
+
+    def pounds(self):
+        payouts.record(self.conn, "P-9", "noordbank", "J-00000009", "north-loom", 1250, "GBP", "2026-03-25")
+        return "%016x" % 9
+
+    def test_what_was_instructed_is_compared(self):
+        self.debit(self.pounds(), {"amount": "12.50", "currency": "GBP"})
+        self.run_once()
+        self.assertEqual(self.status(9), "paid")
+        self.assertEqual(statements.summary(self.conn, "2026-03-25"), [("noordbank", "GBP", 0, 1, 0, 1250)])
+
+    def test_another_instructed_amount_pays_nothing(self):
+        self.debit(self.pounds(), {"amount": "12.00", "currency": "GBP"})
+        self.run_once()
+        self.assertEqual(self.status(9), "sent")
+
+
 class PortalTest(Base):
     def test_every_page_is_read_and_a_repeated_line_is_one_line(self):
         ref = self.payout(1)
@@ -163,11 +210,11 @@ class PortalTest(Base):
         self.assertEqual(len(statements.unmatched(self.conn)), 2)
 
     def test_a_bank_that_is_down_leaves_the_others(self):
-        ref = self.payout(1, bank="kadebank")
-        self.portal.add("kadebank", YESTERDAY, "12.50", ref)
+        ref = self.payout(0x1a2b3c4d, bank="kadebank")
+        self.portal.add("kadebank", YESTERDAY, "12.50", ref.lstrip("0").upper())
         self.portal.broken = {("noordbank", YESTERDAY)}
         self.run_once()
-        self.assertEqual(self.status(1), "paid")
+        self.assertEqual(self.status(0x1a2b3c4d), "paid")
 
     def test_a_day_that_failed_is_read_by_the_next_run(self):
         ref = self.payout(1)
@@ -211,7 +258,7 @@ class CommandTest(Base):
     def test_bank_statements_and_unmatched(self):
         line = self.portal.add("kadebank", YESTERDAY, "3.00", "", "NOBODY")
         self.worker("bank-statements", "--today", TODAY.isoformat())
-        self.assertTrue(self.worker("unmatched").startswith("kadebank %s " % line))
+        self.assertIn(" %s " % line, self.worker("unmatched"))
 
     def test_overdue_counts_banking_days(self):
         self.payout(1, run_date="2026-03-23")

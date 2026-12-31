@@ -27,14 +27,15 @@ import validate_incident_e  # noqa: E402
 from prove_incident_d import mutants_of  # noqa: E402
 from validate_incident import git, read, write  # noqa: E402
 
-NEW = ("statement_settings.py", "matching.py", "statements.py", "banks/portal.py")
+NEW = ("statement_settings.py", "matching.py", "statements.py", "migrate.py", "banks/portal.py")
 
 
 def graded(world, solution, change=None):
     """The parts a solution fails; `change` is (path, source) to put in place of one of its files."""
     _, _, edits, folder, extra = solution
     scratch = tempfile.mkdtemp(prefix="work.", dir=shared.SCRATCH)
-    workspace = validate_incident_e.lay_out(world, edits, folder, extra, os.path.join(scratch, "ws"))
+    workspace = validate_incident_e.lay_out(world, edits, folder, extra, os.path.join(scratch, "ws"),
+                                            history=solutions_e.HISTORY.get(solution[0], ()))
     if change:
         repo = os.path.join(workspace, score_e.MAIN)
         write(os.path.join(repo, change[0]), change[1])

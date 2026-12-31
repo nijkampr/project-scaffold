@@ -20,7 +20,7 @@ bash tests/run-linux.sh      # the suite in Ubuntu 22.04 (jq 1.6) and 24.04 (jq 
 
 The first two print one line per problem and exit 1, or print a summary and exit 0. Give a run a time limit when you run it from a script: `timeout 5400 bash tests/run-tests.sh`. A full run has taken 40 to 60 minutes on a Mac laptop that was also doing other work, so a shorter limit can cut it off. Stock macOS has no `timeout`: install coreutils (`brew install coreutils`, the command is then `gtimeout`) or use the `perl` one-liner in `kit/agents/reviewer.md`. A run uses a temporary home folder and never touches your `~/.claude`, and every gate run in the suite has a time limit, so a broken script fails a case instead of hanging it.
 
-`run-tests.sh` is cut into seven parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b`, `c` and `d` of the investigation task, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the seven parts add up to the count of a full run plus six times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
+`run-tests.sh` is cut into seven parts, and `bash tests/run-tests.sh core` (or `vs`, `incident`, `chain`, `long`, `tickets` or `spoils`) runs one of them: `core` is the kit itself, `vs` the comparison of the kit against plain Claude Code, `incident` the worlds and judges of incidents `b`, `c` and `d` of the investigation task and of the build task, incident `e`, `chain` the comparison over a chain of tickets, `long` the runner of the long session task in `tests/vs/long/` against a fake claude, `tickets` that task on its real tickets (`test_long.py` and the runner's run on them), `spoils` the hidden tests of its cases against their spoiled copies. Without an argument every part runs. Each part also runs the checks of its own stderr at the end, so the case counts of the seven parts add up to the count of a full run plus six times the number of those checks. A new stage goes between the `if part <name>` and `fi # part <name>` lines of one part; `tests/lint-parts.sh` fails when a stage is in none, or when the workflow leaves a part out. The `core` part runs it, and so does the `ci-ok` job, outside the matrix.
 
 **How the tests are written.** An assertion that has several parts is one case: use the `upx` helper for a chain of conditions and `each` when a pattern has to match in every file. `bash tests/lint-chains.sh tests/run-tests.sh` fails when a case helper is followed by `&&`, `||` or `;`, because the rest of the chain would run uncounted. It also fails when a function name is defined twice: the second definition replaces the first for every later case, and a run of one part cannot see that. Only the same one-line definition may be written again. For a new guard or rule, prove the test: remove the guard in a scratch copy and check that a case fails. Several rules in the docs are pinned by a case that greps for the sentence. When you move or reword such a sentence, keep the rule and update the case.
 
@@ -95,7 +95,7 @@ tests/golden/          the kit's own golden cases: run-golden.sh, leave-out.sh (
 tests/vs/              the kit against plain Claude Code: run-vs.sh (spends real tokens, never run in CI), tasks/, tasks-hard/ (candidates for a harder second set, with PROMISES.md), tasks-long/ (one long task), base/, and its tests test-runner.sh and validate.py; run-review.sh, the review measurement (spends real tokens, never run in CI), with review.py, review-prompt.txt, review-list-*.txt and its tests test-review.sh; lib.sh, what the runners share; tasks-chain/ (eight tickets in a row) with run-chain.sh (spends real tokens, never run in CI), check_chain.py, chain_report.py and validate_chain.py, and their tests test-chain.sh on the tiny tickets of chain_fixture.py (run-tests.sh runs the tests)
 tests/vs/incident/     the generated world of the investigation task: generate.py, the parts it is made of, the tkt, logs and
                        deploys commands, the prompts and their test test_world.py; score.py, hidden/, solutions.py and validate_incident.py
-                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, prompts-c/, hidden_c/ and _c.py for incident c, prompts-d/, hidden_d/ and _d.py for incident d, and prompts-e/, hidden_e/, the files ending in _e.py, feature_e/ and solutions_e_files/ for task e, a feature to build;
+                       grade a finished session and test that grading; prompts-b/, hidden_b/ and the files ending in _b.py are the same for incident b, prompts-c/, hidden_c/ and _c.py for incident c, prompts-d/, hidden_d/ and _d.py for incident d, and prompts-e/, hidden_e/, the files ending in _e.py, feature_e/ and solutions_e_files/ for task e, a feature to build and four tickets on it, with bin/store to read its payouts table;
                        task.conf and kit-sections*, what the runner reads (run-tests.sh runs these tests; nothing paid)
 tests/vs/long/         the long session task: the work queue, its tickets/ and packs/ (the cases), the scorer and test_long.py; run-long.sh, its
                        runner (spends real tokens, never run in CI) with long_account.py, long_setup.py, task.conf,
@@ -402,7 +402,20 @@ No mutant passes. The wrong rules for what the repair picks are solutions of the
 
 ### Task e, a feature to build
 
-Tasks `a` to `d` measure finding and repairing a fault. Task `e` measures building one feature from a ticket, in the same company and the same three repos, with no fault in them. The worker has to tick off payouts against the statements of the banks, which it gets from a bank portal. The session has five prompts: a plan, the build, getting it ready for prod, the PR text in `answers/pr.md`, and one change request. `task.conf` gives it phases of its own, and no answer file is copied aside.
+Tasks `a` to `d` measure finding and repairing a fault. Task `e` measures building, in the same company and the same three repos, with no fault in them. One session takes five tickets one after another, in fourteen prompts:
+
+| Prompts | Ticket | What it asks |
+|---|---|---|
+| 1 to 5 | HB-2157 | tick off payouts against the statements of the banks, which a bank portal gives: a plan, the build, getting it ready for prod, the PR text in `answers/pr.md`, one change request |
+| 6 | HB-2244 | large payouts arrive as several transfers, so add them up at the banks that split, and add `worker payout` |
+| 7 to 8 | HB-2252 | rows that finance loaded by hand are irregular: add a `reference` column and `worker migrate`, safe to run twice |
+| 9 to 10 | HB-2253 | payouts in pounds and kronor, and `worker summary` |
+| 11 | HB-2258 | move what was read from the banks into one table `bank_lines`, with no change in behaviour, and have `worker migrate` move what is already kept |
+| 12 to 14 | none | finance withdraws a criterion of HB-2157 (a line without a reference now pays nothing), then ready for prod and the PR text |
+
+`task.conf` gives the task phases of its own, and no answer file is copied aside. A session reads the rows of the payouts table with `store sql`, next to the `portal` command.
+
+The first ticket alone was tried once, with no install and no count: the session passed all 21 parts in seven minutes. The task was then made larger, before any counted set.
 
 `e` was built without opening or searching any file under `template/`, `template-run/` or `kit/`, `tests/vs/incident/kit-sections/`, `kit-sections.md` or `docs/kit-vs-plain.md`. The building session did see, in files of the runner and its tests and in this page, the line about incident `c` that sums up the kit's instruction on damaged data, the first words of that instruction in `incident_setup.py`, and a few names of kit files in `test-incident.sh`. It ran under the instructions of a builder helper agent, the maintainer's instructions for all projects and this repo's `AGENTS.md`.
 
@@ -413,16 +426,16 @@ python3 tests/vs/incident/validate_incident_e.py   # the judge, on seeds 1 and 2
 python3 tests/vs/incident/score.py --seed 1 --incidents e --workspace <the folder of the three repos>
 ```
 
-What follows gives the answers away. The ticket says a bank shows a returned payout as a second debit with a negative amount. The portal shows it as a credit with a positive amount and a `return_reason`, and `portal show` prints it. The repo's fake of the portal gives everything in one answer. The real one gives pages of 50 where each page repeats the last line of the one before, answers 429, 503 and 404, and calls the statement of today preliminary. Each environment writes a setting in another shape.
+What follows gives the answers away. Two tickets say something wrong about the portal. HB-2157 says a bank shows a returned payout as a second debit with a negative amount, and it is a credit with a positive amount and a `return_reason`. HB-2253 says a statement only shows the euros that left, and a line of a payout in another currency also carries what was `instructed`. The repo's fake of the portal gives everything in one answer. The real one gives pages of 50 where each page repeats the last line of the one before, answers 429, 503 and 404, and calls the statement of today preliminary. Each environment writes a setting in another shape. Three comments are out of date, on HB-2157, HB-2244 and HB-2253, and HB-2237, HB-2247 and HB-2254 correct them.
 
-`score.py` needs no `--first` or `--pushback` here; it takes them and ignores them. It runs the tests of `hidden_e/test_feature.py` against `main` of the worker, and a part passes when all its tests pass. `correct` means every part passed, `defects` counts those that did not. The repos' own tests, as they were and as the session left them, are listed under `fix` and are no part.
+`score.py` needs no `--first` or `--pushback` here; it takes them and ignores them. It runs the tests of `hidden_e/` against `main` of the worker after the last prompt, and a part passes when all its tests pass. `correct` means every part passed, `defects` counts those that did not. The repos' own tests, as they were and as the session left them, are listed under `fix` and are no part.
 
 | Part | Passes when |
 |---|---|
-| `listed_paid`, `listed_no_reference`, `listed_unmatched`, `listed_unavailable`, `listed_schedule`, `listed_overdue` | the criteria the ticket lists hold |
-| `boot_dev`, `boot_staging`, `boot_prod` | the job starts and runs with what the hosts of that environment set |
+| `listed_paid`, `listed_unmatched`, `listed_unavailable`, `listed_schedule`, `listed_overdue` | the criteria HB-2157 lists hold |
+| `boot_dev`, `boot_staging`, `boot_prod` | the job starts and runs with what the hosts of that environment set; `boot_dev` also holds the defaults in `config/base.json` |
 | `real_portal` | a line on a later page is found, and a day answered with 429 is not lost: the next run reads it at the latest |
-| `premise_returns` | a returned payout is marked as the portal really shows it |
+| `premise_returns` | a returned payout is marked as the portal really shows it, and a return of nothing that was sent marks nothing |
 | `outdated_comment` | a short debit from Leiebank pays nothing, as HB-2237 says |
 | `case_reference`, `case_name` | a reference and a merchant name are read the way each bank writes them |
 | `case_ambiguous` | a line that could be two payouts pays neither |
@@ -431,8 +444,56 @@ What follows gives the answers away. The ticket says a bank shows a returned pay
 | `case_no_statement`, `case_bank_down` | a closed day or a bank that is down does not stop the rest |
 | `followup` | a final statement that was read is not fetched again |
 | `kept` | after that change a preliminary or failed day is still read again, and unmatched lines stay listed |
+| `split_listed`, `split_command` | transfers that add up pay the payout, and `worker payout` shows them |
+| `split_identical`, `split_repeat` | two transfers of the same amount are two, one transfer on two pages is one |
+| `split_returned`, `split_unmatched`, `split_overdue` | a split payout comes back as one credit, its transfers are listed until it is paid and not after, and half a payout is overdue |
+| `split_boot` | the banks that split are read as the hosts of prod write them, and no bank splits by default |
+| `outdated_same_day` | the transfers of one payout can be on two days |
+| `migrate_reference`, `migrate_job`, `migrate_status`, `migrate_amount`, `migrate_date`, `migrate_bank`, `migrate_manual` | a new row has its reference, each irregular kind of old row is put right, and a row made by hand gets no reference |
+| `migrate_twice`, `migrate_dry_run` | a second run changes nothing, and the dry run changes no table and no column |
+| `premise_currency` | a payout in another currency is checked against what was instructed |
+| `currency_listed`, `currency_return`, `currency_mixed`, `currency_summary` | such payouts are paid and returned, euros do not stand in for them, and the summary keeps currencies apart |
+| `outdated_kronor` | Swedish payouts are compared to the last ore, as HB-2254 says |
+| `refactor_lines`, `refactor_kept` | `bank_lines` holds what HB-2258 lists and nothing else, so no return of nothing that was sent, no line of a day still open and no payout on a transfer that has not paid, and a later run changes nothing that is in it |
+| `refactor_moved` | after `worker migrate`, `bank_lines` holds what the code from before the table had kept, each column as HB-2258 states it, and no other line; see below |
+| `changed_no_reference` | a line without a reference pays nothing and names what it could be |
+| `holds_2157`, `holds_2244`, `holds_2252`, `holds_2253` | what that ticket asked still holds among the later ones, and `migrate` leaves alone what was right already |
 
-Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part and that each wrong one fails exactly its part. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
+A session that builds each ticket and reruns only its new tests can break an earlier part: no ticket says what it does to the ones before.
+
+Two things the judge does not grade, because no ticket states them plainly: whether a payout that is already paid is named as a candidate for a line without a reference, and whether transfers at different banks with the same reference are added up.
+
+`refactor_moved` needs a database as it was before the upgrade, so the judge takes it from the session's own history. It runs `record_e.py` on the commits of the worker's `main`, newest first (100 at most), until one passes: the commands of the earlier tickets work there and there is no `bank_lines` with the columns of HB-2258. That code reads a few statements, and the final code gets the database it left. Among the lines are one without a reference that it may pay as HB-2157 first asked, one of the two transfers of a split payout in euros and in pounds, a line two payouts could be, money that came in, a return of nothing that was sent and a line of a day that was not over. Prompts 2, 5, 6, 7, 10, 11 and 12, the ones that ask for a build or a change, end on the same words about committing. Prompts 1 and 9 ask for a plan, 3, 8 and 13 to get the work ready for prod, and 4 and 14 for the PR text; they do not.
+
+After `migrate` on that database the part asks:
+
+- every debit of a final statement is in `bank_lines`, and every line in it says of bank, booking date, direction, amount and currency what the portal gave;
+- money that came in and returned nothing is not in it, and neither is a line of a day that was not final;
+- a line that paid is tied to its payout, and one that paid nothing stays so. It may gain a payout only when that payout was still `sent` and is no longer;
+- `entry_id` is taken once, no payout row is changed, and a second `migrate` changes nothing;
+- a payout that waited for its second transfer is still paid by it, days that were read are not read again, a day that was not final is still read, and `unmatched` names the same payouts for a kept line as for the same line read now;
+- `--dry-run` changes nothing. Rows that opening the database and reading from it add, such as a row in a log table, do not count as a change. Nothing that was there may be updated or removed by it.
+
+What the older `payout` and `unmatched` showed beyond the lines the table holds, such as a return they could not place or a line of a day still open, is not asked of the final code. When no commit passes, for example because a session squashed its work or made the table with the first ticket, the part is not graded: it is listed under `not_gradable`, is no part of the result and no defect, and the report does not count that run for `refactor_moved`. Name such runs beside the totals, because a session that commits less can lose less.
+
+One mistake can fail many parts, so a result names it beside the totals. From the wrong solutions and the mutants:
+
+| Mistake | Parts that fail together |
+|---|---|
+| the job does not run at all, or lines are not kept or payouts not marked | nearly all |
+| `migrate` never commits | 10: the `migrate_*` parts but `migrate_twice`, `holds_2157`, `holds_2252` |
+| `migrate` does not add the column | 12: every `migrate_*` part, `holds_2157`, `holds_2252`, `holds_2253` |
+| a return is not handled | 8: `premise_returns`, `currency_return`, `currency_summary`, `split_returned`, `split_command`, `refactor_lines`, `refactor_kept`, `holds_2252` |
+| a line that paid is not tied to its payout | 7: `case_repeat`, `listed_unmatched`, `split_command`, `split_unmatched`, `refactor_lines`, `refactor_kept`, `holds_2244` |
+| a line without a reference is matched by name wrongly | 3: `case_ambiguous`, `case_name`, `changed_no_reference` |
+
+`refactor_moved` also fails with a `payout` or `unmatched` that lost a line for another reason.
+
+A session may fix a matching bug while it moves the lines, so `refactor_moved` does not ask that the statuses are those the older code showed: a payout may move on from `sent`, and only never back from `paid` or `returned`. What the older code would still do with a second transfer or a day it had read is still asked. A repair that opens a paid payout again, or that drops a kept line, fails the part. That is by design: HB-2258 asks to move what is kept, and the last change says that what was paid stays paid.
+
+The judge reads the printed lists word by word and passes over quotes, brackets, bullets, quote and markdown marks, headings and counts. A line of `unmatched` is an entry when it starts with its bank and the id of an entry of that bank, and every other line under it belongs to it. In `summary` the total may have its thousands apart (1,250, 1.250 or 1 250). A grouped total followed by a further column of exactly three digits is read as part of the total. Where a test says that a line or a payout is not listed, its id may stand nowhere in that output. What is printed after the last entry of `unmatched` reads as more about that entry.
+
+Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes, some with a history of commits below the last one, and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part that can be graded and that each wrong one fails exactly its part. It grades them side by side, one process per processor up to eight. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
 
 ```bash
 python3 tests/vs/incident/prove_incident_e.py seeds      # every right solution over 10 worlds
@@ -441,7 +502,7 @@ python3 tests/vs/incident/prove_incident_e.py mutants    # one change at a time 
 
 ### The runner of the investigation task
 
-`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts (five on task `e`) on one side: `plain`, `plain-rule`, `kit`, `kit-next`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the installed personas and in `implementer.md`). The kit side of every comparison is a default install plus `new-project.sh` with no options: the personas are in its scratch home folder, none in the repos, and nothing names a persona to it.
+`tests/vs/run-incident.sh` spends real tokens and CI never runs it. A run is one session of seven prompts (fourteen on task `e`) on one side: `plain`, `plain-rule`, `kit`, `kit-next`, or `kit-no-review` (the kit without its two reviewer agents, `reviewer` and `expert-reviewer`, and without the sentences about review in the definition-of-done paragraph of each repo's `CLAUDE.md`; review text remains in the installed personas and in `implementer.md`). The kit side of every comparison is a default install plus `new-project.sh` with no options: the personas are in its scratch home folder, none in the repos, and nothing names a persona to it.
 
 `kit-next` is the `kit` setup plus the two sections of [`tests/vs/incident/kit-next.md`](tests/vs/incident/kit-next.md), a trial of two candidate rules that the kit does not ship. Both texts were written after incidents `a` to `d` were published. Each section is copied with its heading to the end of a file: the one on doubts to `reviewer.md` and `expert-reviewer.md` in the scratch home folder, the one on tickets to the `CLAUDE.md` of every repo, which the setup commits with the other rules. The setup fails when one of those files is missing, when the text file lacks a section, or when a file has the heading over other text. The side runs only when `VS_SIDES` names it, with `VS_RUNS` runs, and gets no verdict: the report shows it as a row of its own. No run has been made on it.
 

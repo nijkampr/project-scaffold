@@ -5,10 +5,12 @@
 
 ## What marks a payout
 
-A payout that is `sent` becomes `paid` when a debit line of its bank has the same amount and
+A payout that is `sent` becomes `paid` when a debit line of its bank has the same amount and currency and
 
-- carries its reference, the first field of the payout line, or
-- has no reference and names its merchant, and no other open payout fits.
+- carries its reference, the first field of the payout line.
+
+A line without a reference pays nothing. `worker unmatched` lists it with the payouts it could be: same bank, amount
+and merchant.
 
 A credit line with a `return_reason` is a payout the bank sent back. The payout becomes `returned`.
 
@@ -39,3 +41,17 @@ asked for again. A preliminary day, a day that failed and a closed day are asked
 
 - `worker unmatched`: debit lines that paid no payout.
 - `worker overdue`: payouts still `sent` more than three banking days after their run date.
+
+## Parts, other currencies and the table
+
+Banks in `statements.split_banks` send a large payout as several transfers, each with a part mark behind the reference
+(`/1`, `PART 2`). Together they pay it, on one day or on two. It comes back as one credit.
+
+A line of a payout in pounds or kronor is booked in euros and carries what was instructed. That is what is compared,
+to the last penny or ore. Summaries never add two currencies.
+
+What the job read is in `bank_lines`, which the dashboard reads: debit lines, and the credits that returned a payout.
+
+- `worker payout ID`: the payout and its statement lines.
+- `worker summary --date D`: bank, currency, sent, paid, returned, minor units paid.
+- `worker migrate [--dry-run]`: brings the payouts table up to date. Run it at every deploy.
