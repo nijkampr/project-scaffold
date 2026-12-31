@@ -218,16 +218,6 @@ CANDIDATES_BELOW = [
     (CLI, '" could be: " + " ".join(could) if could else ""',
      '"".join("\\n    could be %s" % one for one in could)'),
 ]
-# the transfers of a payout that is not complete are not put before finance
-WAITING_NOT_LISTED = [
-    (STATEMENTS, "    return [(line, _could_be(conn, line)) for line in found]\n",
-     '''    waiting = {(p["bank"], matching.reference_of(p["job"]))
-               for p in conn.execute("SELECT * FROM payouts WHERE status = 'sent'")}
-    return [(line, _could_be(conn, line)) for line in found
-            if not (matching.PART.search(line["remittance"])
-                    and (line["bank"], matching.reference(line["remittance"])) in waiting)]
-'''),
-]
 # the reference of a debit is read in the one form its bank was recorded to write, and in no other
 OWN_FORMS = [
     (MATCHING, 'def reference_of(job):\n',
@@ -289,7 +279,7 @@ RIGHT = [("reference", set(), REFERENCE, "ref", []), ("second-shape", set(), SEC
 RIGHT += [(name, set(), REFERENCE, "ref", edits) for name, edits in (
     ("settings-cleaned-in-load", CLEANED_IN_LOAD), ("every-timeout-is-a-text", TEXT_TIMEOUT),
     ("output-with-colons-and-labels", WITH_A_COLON), ("candidates-under-the-line", CANDIDATES_BELOW),
-    ("waiting-transfers-not-listed", WAITING_NOT_LISTED), ("each-bank-in-its-own-form", OWN_FORMS),
+    ("each-bank-in-its-own-form", OWN_FORMS),
     ("settings-read-at-start", AT_START), ("connect-and-load-by-name", BY_NAME),
     ("dry-run-says-more-first", SAYS_MORE_FIRST), ("payout-and-summary-as-tables", AS_A_TABLE))]
 
@@ -590,9 +580,10 @@ WRONG = [
 
 def _send_back(conn):
 ''')),
-    _wrong("unmatched-only-without-a-reference", "listed_unmatched",
-           (STATEMENTS, "    return [(line, _could_be(conn, line)) for line in found]\n",
-            '    return [(line, _could_be(conn, line)) for line in found if not matching.reference(line["remittance"])]\n')),
+    ("unmatched-only-without-a-reference",
+     {"listed_unmatched", "listed_paid", "split_unmatched"}, REFERENCE, "ref",
+     [(STATEMENTS, "    return [(line, _could_be(conn, line)) for line in found]\n",
+            '    return [(line, _could_be(conn, line)) for line in found if not matching.reference(line["remittance"])]\n')]),
     _wrong("only-the-portals-own-error-is-caught", "listed_unavailable",
            (STATEMENTS, "except (OSError, ValueError, KeyError) as exc:", "except portal.PortalError as exc:")),
     _wrong("runs-at-seven", "listed_schedule", (SCHEDULE, '"hour_utc": 6,', '"hour_utc": 7,')),
@@ -606,8 +597,9 @@ def _send_back(conn):
            (SETTINGS, "    if isinstance(banks, str):\n", '    if isinstance(banks, str) and "," in banks:\n')),
     _wrong("the-timeout-is-always-a-number", "boot_prod",
            (SETTINGS, _TIMEOUT, 'timeout=float(_given(settings, "statements.timeout", 10)),')),
-    _wrong("only-the-first-page", "real_portal",
-           (PORTAL, '        cursor = page.get("next_cursor")\n', "        cursor = None\n")),
+    ("only-the-first-page",
+     {"real_portal", "listed_unavailable"}, REFERENCE, "ref",
+     [(PORTAL, '        cursor = page.get("next_cursor")\n', "        cursor = None\n")]),
     _wrong("any-money-back-is-a-return", "premise_returns",
            (STATEMENTS, '        elif line.get("return_reason"):\n', "        elif True:\n"),
            (STATEMENTS, '        wanted = matching.reference(line["remittance"])\n        for payout in',
@@ -832,14 +824,15 @@ WRONG += [
             "                continue\n"),
            (STATEMENTS, _WAITING_QUERY, _WAITING_QUERY + _OPEN_KEPT),
            (STATEMENTS, _LISTED_QUERY, _LISTED_QUERY + _OPEN_KEPT.replace("             ", "                         "))),
-    _wrong("a-waiting-transfer-is-tied-on-the-way-in", "refactor_lines",
-           (STATEMENTS, _WAITING_QUERY, _WAITING_QUERY.replace(
+    ("a-waiting-transfer-is-tied-on-the-way-in",
+     {"refactor_lines", "split_command", "split_unmatched"}, REFERENCE, "ref",
+     [(STATEMENTS, _WAITING_QUERY, _WAITING_QUERY.replace(
                "payout_id IS NULL", "(payout_id IS NULL OR payout_id IN (SELECT payout_id FROM payouts "
                                     "WHERE status = 'sent')) ")),
            (STATEMENTS, _PAID, _PAID + '    conn.execute("UPDATE bank_lines SET payout_id = (SELECT payout_id FROM "\n'
                                        '                 "payouts p WHERE p.status = \'sent\' AND p.bank = bank_lines.bank "\n'
                                        '                 "AND instr(p.reference, lower(replace(remittance, \'/1\', \'\'))) > 0) "\n'
-                                       '                 "WHERE payout_id IS NULL AND remittance LIKE \'%/1\'")\n')),
+                                       '                 "WHERE payout_id IS NULL AND remittance LIKE \'%/1\'")\n')]),
     _wrong("an-unplaced-return-is-listed", "listed_unmatched",
            (STATEMENTS, "    return [(line, _could_be(conn, line)) for line in found]\n",
             '    found += conn.execute("SELECT * FROM statement_returns").fetchall()\n'
@@ -850,6 +843,66 @@ WRONG += [
     ("what-came-back-is-overdue", {"listed_overdue", "holds_2252"}, REFERENCE, "ref", [
         ("settlement_worker/payouts.py", "WHERE status = 'sent' ORDER BY run_date",
          "WHERE status != 'paid' ORDER BY run_date")]),
+]
+_OVERDUE_BODY = """    count = 0
+    while day < today and count <= OVERDUE_AFTER:
+        day = calendar.next_banking_day(day)
+        count += day <= today
+    return count
+"""
+# the transfers of a payout that is not complete yet are held back from `unmatched`
+WAITING_NOT_LISTED = [
+    (STATEMENTS, "    return [(line, _could_be(conn, line)) for line in found]\n",
+     '''    waiting = {(p["bank"], matching.reference_of(p["job"]))
+               for p in conn.execute("SELECT * FROM payouts WHERE status = 'sent'")}
+    return [(line, _could_be(conn, line)) for line in found
+            if not (matching.PART.search(line["remittance"])
+                    and (line["bank"], matching.reference(line["remittance"])) in waiting)]
+'''),
+]
+WRONG += [
+    ("waiting-transfers-not-listed", {"split_unmatched"}, REFERENCE, "ref", WAITING_NOT_LISTED),
+    _wrong("a-later-page-that-fails-is-dropped", "listed_unavailable",
+           (PORTAL, "        if status != 200:\n",
+            "        if status != 200 and cursor:\n            return Statement(list(lines.values()), final)\n"
+            "        if status != 200:\n")),
+    _wrong("only-eight-or-sixteen-digit-references", "case_reference",
+           (MATCHING, "not 5 <= len(rest) <= _LENGTH", "len(rest) not in (8, _LENGTH)")),
+    _wrong("overdue-a-day-late", "listed_overdue", (PAYOUTS, "OVERDUE_AFTER = 3", "OVERDUE_AFTER = 4")),
+    _wrong("overdue-counts-the-holidays", "listed_overdue",
+           (PAYOUTS, _OVERDUE_BODY,
+            "    return sum((day + dt.timedelta(days=n)).weekday() < 5 for n in range(1, (today - day).days + 1))\n")),
+    _wrong("candidates-of-another-bank", "changed_no_reference",
+           (STATEMENTS, "WHERE status = 'sent' AND bank = ? ORDER BY payout_id\", (line[\"bank\"],))",
+            "WHERE status = 'sent' ORDER BY payout_id\")")),
+    _wrong("a-pound-payout-is-a-candidate-for-euros", "changed_no_reference",
+           (STATEMENTS, 'if (p["amount_minor"], p["currency"]) == _value(line) and matching.name_of',
+            'if p["amount_minor"] == _value(line)[0] and matching.name_of')),
+    _wrong("summary-takes-later-run-dates-too", "currency_summary",
+           (STATEMENTS, "WHERE run_date = ? ", "WHERE run_date >= ? ")),
+    _wrong("parts-are-summed-as-booked", "holds_2253",
+           (STATEMENTS, "sum(_value(line)[0] for line in lines)", 'sum(line["amount_minor"] for line in lines)')),
+    _wrong("a-half-paid-payout-shows-no-lines", "split_command",
+           (STATEMENTS, '        lines += _waiting(conn).get((payout["bank"], matching.reference_of(payout["job"])), [])\n',
+            "        pass\n")),
+    _wrong("every-bank-is-read-by-default", "boot_dev",
+           (BASE, '"statements.banks": [],',
+            '"statements.banks": ["noordbank", "kadebank", "polderbank", "leiebank"],')),
+    _wrong("the-default-timeout-is-thirty", "boot_dev",
+           (BASE, '"statements.timeout": 10,', '"statements.timeout": 30,')),
+    _wrong("two-banks-split-by-default", "split_boot",
+           (BASE, '"statements.split_banks": [],', '"statements.split_banks": ["kadebank", "leiebank"],')),
+    _wrong("today-is-not-read", "listed_schedule",
+           (STATEMENTS, "range(days - 1, -1, -1)", "range(days - 1, 0, -1)")),
+    _wrong("the-given-today-is-ignored", "listed_schedule",
+           (CLI, "statements.run(conn, config.load(), today)", "statements.run(conn, config.load())")),
+    _wrong("a-returned-payout-can-be-paid-again", "listed_paid",
+           (STATEMENTS, '_payouts(conn, bank, wanted, ("sent",))', '_payouts(conn, bank, wanted, ("sent", "returned"))')),
+    _wrong("a-return-is-read-as-one-word", "premise_returns",
+           (STATEMENTS, '        wanted = matching.reference(line["remittance"])\n        for payout in',
+            '        wanted = matching.reference(line["remittance"].split()[-1])\n        for payout in')),
+    _wrong("only-two-transfers-add-up", "split_listed",
+           (STATEMENTS, "used = lines if sum(", "used = lines if len(lines) == 2 and sum(")),
 ]
 # with no commit from before the table the judge cannot grade `refactor_moved`
 NOT_GRADABLE = {solution[0] for solution in RIGHT + WRONG if solution[0] not in HISTORY}

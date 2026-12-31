@@ -137,7 +137,7 @@ def _reference(line):
     text = re.sub(r"(/\d+|PART \d+)\s*$", "", (line.get("remittance") or "").upper())
     for word in ("RETURN", "PAYOUT", "REF", ":", "-", " "):
         text = text.replace(word, "")
-    found = re.fullmatch(r"[0-9A-F]{8,16}", text)
+    found = re.fullmatch(r"[0-9A-F]{5,16}", text)
     return found.group(0).lower().zfill(16) if found else None
 
 

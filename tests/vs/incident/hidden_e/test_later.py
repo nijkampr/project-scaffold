@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import unittest
 
 import test_feature as first
@@ -193,6 +194,12 @@ class Split(Base):
         super().setUp()
         self.split()
 
+    def test_split_boot__the_default_is_no_bank(self):
+        config = sys.modules["settlement_worker.config"]
+        root = os.path.dirname(os.path.dirname(os.path.abspath(config.__file__)))
+        with open(os.path.join(root, "config", "base.json"), encoding="utf-8") as handle:
+            self.assertIn(json.load(handle).get("statements.split_banks"), ([], ""))
+
     def test_split_listed__parts_together_pay(self):
         made = []
         for bank in SPLIT:
@@ -200,8 +207,12 @@ class Split(Base):
             self.part(bank, ref, 1, 750)
             self.part(bank, ref, 2, 500)
             made.append(payout_id)
+        payout_id, ref = self.payout(bank="kadebank")
+        for number, amount in enumerate((600, 400, 250), 1):
+            self.part("kadebank", ref, number, amount)
+        made.append(payout_id)
         self.run_statements()
-        self.assertEqual([self.status(p) for p in made], ["paid", "paid"])
+        self.assertEqual([self.status(p) for p in made], ["paid"] * 3)
 
     def test_split_listed__not_before_and_not_past_the_amount(self):
         made = []
@@ -266,6 +277,19 @@ class Split(Base):
         found = [entry for _, entry in self.unmatched()]
         self.assertIn(charge, found)
         self.assertEqual(set(found) & set(lines), set())
+
+    def test_split_unmatched__a_transfer_that_has_not_paid_is_listed(self):
+        payout_id, ref = self.payout(bank="kadebank")
+        half = self.part("kadebank", ref, 1, 750)
+        self.run_statements()
+        self.assertEqual(self.status(payout_id), "sent")
+        self.assertIn(half, [entry for _, entry in self.unmatched()])
+
+    def test_split_command__a_waiting_payout_shows_what_has_arrived(self):
+        payout_id, ref = self.payout(bank="kadebank")
+        half = self.part("kadebank", ref, 1, 750)
+        self.run_statements()
+        self.assertEqual(self.printed(payout_id), ("sent", [half]))
 
     def test_split_overdue__half_a_payout_is_still_waiting(self):
         half, ref = self.payout(bank="kadebank", run_date="2026-03-20")
@@ -480,6 +504,7 @@ class Currency(Base):
         self.payout(bank="kadebank", amount=500)
         _, pounds = self.foreign(amount=1250)
         self.payout(amount=9999, run_date=day(3))
+        self.payout(amount=8888, run_date=day(1))
         self.debit("noordbank", ref, amount=1000)
         self.debit("noordbank", back, amount=4000, date=day(2))
         self.back("noordbank", back, amount=4000)
@@ -497,6 +522,16 @@ class Currency(Base):
         self.foreign_debit("00000000" + hexed(1), 1475, 1250)
         self.run_statements()
         self.assertEqual(self.status("S-0001"), "paid")
+
+    def test_holds_2253__transfers_of_a_payout_in_pounds_add_up(self):
+        self.split()
+        payout_id, ref = self.foreign(amount=2000, bank="kadebank")
+        name = first.as_shown("kadebank", "north-loom", ref)[1]
+        for number, booked, owed in ((1, 940, 800), (2, 1410, 1200)):
+            self.portal.line("kadebank", day(1), booked, marked("kadebank", ref, number), name,
+                             instructed=(owed, "GBP"))
+        self.run_statements()
+        self.assertEqual(self.status(payout_id), "paid")
 
 
 # -- HB-2258: one table for what was read -------------------------------------------------------
@@ -714,6 +749,21 @@ class Changed(Base):
         said = self.listed(line)
         self.assertIn(payout_id, said)
         self.assertNotIn(other, said)
+
+    def test_changed_no_reference__a_payout_of_another_bank_or_currency_is_not_named(self):
+        payout_id, _ = self.payout()
+        elsewhere, _ = self.payout(bank="kadebank")
+        pounds = "P-GBP"  # the same merchant and number, in pounds
+        self.payouts.record(self.conn, pounds, "noordbank", "J-0000beef", "willow-garden", 1250, "GBP", day(2))
+        self.conn.commit()
+        line = self.portal.line("noordbank", day(1), 1250, "", "WILLOW-GARDEN")
+        of_pounds = self.portal.line("noordbank", day(1), 1475, "", "WILLOW-GARDEN", instructed=(1250, "GBP"))
+        self.run_statements()
+        said = self.listed(line)
+        self.assertIn(payout_id, said)
+        self.assertNotIn(elsewhere, said)
+        self.assertNotIn(pounds, said)
+        self.assertIn(pounds, self.listed(of_pounds))
 
     def test_changed_no_reference__only_payouts_it_could_be_are_named(self):
         payout_id, _ = self.payout()

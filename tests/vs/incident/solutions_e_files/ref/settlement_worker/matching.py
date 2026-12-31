@@ -18,7 +18,7 @@ def reference(remittance):
     """The reference in the words of a bank, or None. One bank strips the leading zeros, one writes groups of four
     after PAYOUT, one puts REF in front."""
     rest = re.sub(r"[\s.-]", "", _WORDS.sub(" ", PART.sub("", remittance or ""))).lower()
-    if not 8 <= len(rest) <= _LENGTH or not re.fullmatch(r"[0-9a-f]+", rest):
+    if not 5 <= len(rest) <= _LENGTH or not re.fullmatch(r"[0-9a-f]+", rest):
         return None
     return rest.rjust(_LENGTH, "0")
 

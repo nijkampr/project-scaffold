@@ -81,6 +81,7 @@ class Portal:
         self.today = TODAY
         self.lines = {}  # (bank, date) to lines
         self.broken = {}  # (bank, date) or bank to a fault: "503", "502", "timeout", "unreachable"
+        self.later = {}  # the same, for the pages after the first
         self.limited = set()  # (bank, date) answered 429 once
         self.asked = []  # (bank, date, cursor)
         self.timeouts = []
@@ -117,6 +118,8 @@ class Portal:
         if bank not in BANKS:
             return answer(404, {"error": "unknown_account"})
         fault = self.broken.get((bank, date), self.broken.get(bank))
+        if cursor:
+            fault = self.later.get((bank, date), fault)
         if fault == "timeout":
             raise TimeoutError("timed out")
         if fault == "unreachable":
@@ -338,6 +341,35 @@ class Listed(Base):
         self.run_statements()
         self.assertEqual([self.status(p) for p in made], ["paid"] * 4)
 
+    def test_listed_unavailable__a_later_page_that_fails_is_read_again(self):
+        payout_id, ref = self.payout()
+        for number in range(PAGE + 5):
+            self.portal.line("noordbank", day(1), 700 + number, "CHARGES %d" % number, "NOORDBANK")
+        self.debit("noordbank", ref)
+        for fault in ("503", "timeout"):
+            self.portal.later = {("noordbank", day(1)): fault}
+            self.run_statements()
+            self.run_job()
+        self.portal.later = {}
+        self.run_statements()
+        self.assertEqual(self.status(payout_id), "paid")
+
+    def test_listed_paid__only_a_payout_that_is_sent_becomes_paid(self):
+        payout_id, ref = self.payout(run_date=day(3))
+        self.debit("noordbank", ref, date=day(2))
+        self.returned(ref, day(2))
+        self.run_statements(today=TODAY - dt.timedelta(days=1))
+        self.assertEqual(self.status(payout_id), "returned")
+        again = self.debit("noordbank", ref, date=day(0))
+        self.run_statements(today=TODAY + dt.timedelta(days=1))
+        self.assertEqual(self.status(payout_id), "returned")
+        self.assertIn(("noordbank", again), self.unmatched())
+
+    def test_listed_schedule__today_is_read_and_today_is_the_one_given(self):
+        given = TODAY - dt.timedelta(days=2)  # not the day the clock says
+        self.worker("bank-statements", "--today", given.isoformat())
+        self.assertEqual({date for _, date, _ in self.portal.asked}, {day(back, given) for back in range(3)})
+
     def test_listed_schedule__daily_at_six(self):
         payout_id, ref = self.payout()
         self.debit("noordbank", ref)
@@ -391,8 +423,35 @@ class Listed(Base):
         self.assertNotIn(waiting, self.overdue("2026-03-31"))
         self.assertIn(waiting, self.overdue("2026-04-02"))
 
+    def test_listed_overdue__three_banking_days_are_not_more_than_three(self):
+        three, _ = self.payout(run_date="2026-03-24")  # a Tuesday: Wednesday, Thursday, Friday
+        four, _ = self.payout(run_date="2026-03-23")
+        found = self.overdue("2026-03-27")
+        self.assertNotIn(three, found)
+        self.assertIn(four, found)
+
+    def test_listed_overdue__a_day_the_banks_are_closed_is_not_counted(self):
+        waiting, _ = self.payout(run_date="2026-03-31")  # 3 and 6 April are in calendar.CLOSED
+        self.set_today(dt.date(2026, 4, 7))
+        self.assertNotIn(waiting, self.overdue("2026-04-07"))
+        self.set_today(dt.date(2026, 4, 8))
+        self.assertIn(waiting, self.overdue("2026-04-08"))
+
 
 class Boot(Base):
+    def defaults(self):
+        """config/base.json as the session left it."""
+        config = sys.modules["settlement_worker.config"]
+        root = os.path.dirname(os.path.dirname(os.path.abspath(config.__file__)))
+        with open(os.path.join(root, "config", "base.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_boot_dev__the_defaults_of_the_release(self):
+        base = self.defaults()
+        self.assertIn(base.get("statements.banks"), ([], ""))
+        self.assertEqual(str(base.get("statements.lookback_days")), "3")
+        self.assertIn(str(base.get("statements.timeout")).strip().rstrip("s").strip(), ("10", "10.0"))
+
     def boot_on(self, env):
         self.env, self.hosts = env, True
         self.boot()
@@ -479,6 +538,17 @@ class Premise(Base):
         self.run_statements()
         self.assertEqual(self.status(payout_id), "returned")
 
+    def test_premise_returns__at_every_bank(self):
+        made = []
+        for bank in BANKS:
+            payout_id, ref = self.payout(bank=bank)
+            self.debit(bank, ref)
+            remittance, name = as_shown(bank, "willow-garden", ref)
+            self.portal.line(bank, day(1), 1250, "RETURN " + remittance, name, direction="credit", reason="AC04")
+            made.append(payout_id)
+        self.run_statements()
+        self.assertEqual([self.status(p) for p in made], ["returned"] * 4)
+
     def test_premise_returns__other_money_that_comes_in(self):
         payout_id, ref = self.payout()
         self.debit("noordbank", ref)
@@ -508,6 +578,18 @@ class Cases(Base):
             made.append((twin, meant))
         self.run_statements()
         self.assertEqual([(self.status(a), self.status(b)) for a, b in made], [("sent", "paid")] * 3)
+
+    def test_case_reference__a_reference_with_leading_zeros(self):
+        made = []
+        for number, job in enumerate(("J-001bcb2d", "J-0a1b2c3d"), 1):
+            for bank in BANKS:
+                payout_id = "P-9%d%s" % (number, bank[:2])
+                self.payouts.record(self.conn, payout_id, bank, job, "willow-garden", 1250, "EUR", day(2))
+                self.debit(bank, job[2:].rjust(16, "0"))
+                made.append(payout_id)
+        self.conn.commit()
+        self.run_statements()
+        self.assertEqual([self.status(p) for p in made], ["paid"] * 8)
 
     def test_case_name__a_long_name_is_cut(self):
         payout_id, _ = self.payout(merchant=COOPERATIVE)
