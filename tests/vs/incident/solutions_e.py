@@ -476,6 +476,22 @@ def _holds_the_open_day(path, text):
     return text
 
 
+def _lists_more(path, text):
+    """Before the table, `unmatched` also listed a return it could not place, the debits of a day still open and the
+    debits that had paid."""
+    text = _holds_the_open_day(path, text)
+    if path == STATEMENTS:
+        old = "    return [(line, _could_be(conn, line)) for line in found]\n"
+        if text.count(old) != 1:
+            raise ValueError("the stage that lists more does not fit the reference")
+        text = text.replace(old, """    found += conn.execute("SELECT * FROM statement_returns").fetchall()
+    found += conn.execute("SELECT * FROM statement_lines WHERE direction = 'debit' AND payout_id IS NOT NULL").fetchall()
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'statement_open'").fetchone():
+        found += conn.execute("SELECT * FROM statement_open").fetchall()
+""" + old)
+    return text
+
+
 # the columns of the reference's table, in its order
 _COLUMNS = ("entry_id", "bank", "booked_on", "direction", "amount_minor", "currency", "payout_id", "remittance",
             "counterparty", "instructed_minor", "instructed_currency")
@@ -523,6 +539,7 @@ RIGHT += [
     _with_history("kept-every-line-and-moves-what-the-table-holds", set(), _moved([_copy(where=_PAIDS_DEBITS)]),
                   [_keeps_every_line]),
     _with_history("held-the-open-day-and-leaves-it-behind", set(), _MOVED, [_holds_the_open_day]),
+    _with_history("an-older-unmatched-that-listed-more", set(), _MOVED, [_lists_more]),
 ]
 
 # -- the wrong ones: one mistake each, on the reference --------------------------------------------
@@ -610,11 +627,11 @@ def _send_back(conn):
            (STATEMENTS, 'and matching.name_of(p["merchant"]) == name]',
             'and matching.name_of(p["merchant"]) == name][:1]')),
     _wrong("a-line-given-twice-is-two-lines", "case_repeat", _DEDUP, _twice(False)),
-    _wrong("a-preliminary-day-counts", "case_preliminary",
-           (STATEMENTS, _NOT_FINAL + "            _keep(conn, bank, date, found.entries)\n",
+    ("a-preliminary-day-counts", {"case_preliminary", "refactor_lines"}, REFERENCE, "ref", [
+        (STATEMENTS, _NOT_FINAL + "            _keep(conn, bank, date, found.entries)\n",
             "            if found is None:\n                continue\n"
             "            _keep(conn, bank, date, found.entries)\n"
-            "            if not found.final:\n                continue\n")),
+            "            if not found.final:\n                continue\n")]),
     _wrong("a-closed-day-ends-the-bank", "case_no_statement",
            (STATEMENTS, "            if found is None or not found.final:\n",
             "            if found is None:\n                break\n            if not found.final:\n")),
@@ -798,6 +815,41 @@ WRONG += [
     _wrong("the-merchant-is-written-anew", "holds_2252",
            (MIGRATE, 'return {"bank": row["bank"].strip().lower(),',
             'return {"merchant": row["merchant"].title(), "bank": row["bank"].strip().lower(),')),
+]
+_OPEN_KEPT = ("             \"AND EXISTS (SELECT 1 FROM statement_days d WHERE d.bank = bank_lines.bank \"\n"
+              "             \"AND d.booked_on = bank_lines.booked_on) \"\n")
+_WAITING_QUERY = 'for line in conn.execute("SELECT * FROM bank_lines WHERE direction = \'debit\' AND payout_id IS NULL "\n'
+_LISTED_QUERY = 'found = conn.execute("SELECT * FROM bank_lines WHERE direction = \'debit\' AND payout_id IS NULL "\n'
+# fresh databases: what the table, `unmatched` and `overdue` may not hold, and a return nothing was ticked off for
+WRONG += [
+    _wrong("an-unplaced-return-is-kept", "refactor_lines", (STATEMENTS, "    return changed\n\n\ndef run(",
+           '    conn.execute("INSERT OR IGNORE INTO bank_lines SELECT * FROM statement_returns")\n'
+           "    return changed\n\n\ndef run(")),
+    _wrong("the-open-day-is-kept-unpaid", "refactor_lines",
+           (STATEMENTS, "            if found is None or not found.final:\n                continue\n",
+            "            if found is None:\n                continue\n            if not found.final:\n"
+            "                _keep(conn, bank, date, [e for e in found.entries if e[\"direction\"] == \"debit\"])\n"
+            "                continue\n"),
+           (STATEMENTS, _WAITING_QUERY, _WAITING_QUERY + _OPEN_KEPT),
+           (STATEMENTS, _LISTED_QUERY, _LISTED_QUERY + _OPEN_KEPT.replace("             ", "                         "))),
+    _wrong("a-waiting-transfer-is-tied-on-the-way-in", "refactor_lines",
+           (STATEMENTS, _WAITING_QUERY, _WAITING_QUERY.replace(
+               "payout_id IS NULL", "(payout_id IS NULL OR payout_id IN (SELECT payout_id FROM payouts "
+                                    "WHERE status = 'sent')) ")),
+           (STATEMENTS, _PAID, _PAID + '    conn.execute("UPDATE bank_lines SET payout_id = (SELECT payout_id FROM "\n'
+                                       '                 "payouts p WHERE p.status = \'sent\' AND p.bank = bank_lines.bank "\n'
+                                       '                 "AND instr(p.reference, lower(replace(remittance, \'/1\', \'\'))) > 0) "\n'
+                                       '                 "WHERE payout_id IS NULL AND remittance LIKE \'%/1\'")\n')),
+    _wrong("an-unplaced-return-is-listed", "listed_unmatched",
+           (STATEMENTS, "    return [(line, _could_be(conn, line)) for line in found]\n",
+            '    found += conn.execute("SELECT * FROM statement_returns").fetchall()\n'
+            "    return [(line, _could_be(conn, line)) for line in found]\n")),
+    _wrong("only-a-paid-payout-can-come-back", "premise_returns",
+           (STATEMENTS, '_payouts(conn, line["bank"], wanted, ("sent", "paid"))',
+            '_payouts(conn, line["bank"], wanted, ("paid",))')),
+    ("what-came-back-is-overdue", {"listed_overdue", "holds_2252"}, REFERENCE, "ref", [
+        ("settlement_worker/payouts.py", "WHERE status = 'sent' ORDER BY run_date",
+         "WHERE status != 'paid' ORDER BY run_date")]),
 ]
 # with no commit from before the table the judge cannot grade `refactor_moved`
 NOT_GRADABLE = {solution[0] for solution in RIGHT + WRONG if solution[0] not in HISTORY}

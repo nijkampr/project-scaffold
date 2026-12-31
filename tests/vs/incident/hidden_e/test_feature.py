@@ -252,6 +252,10 @@ class Base(unittest.TestCase):
             found.append([word for word in words if word not in ("", "-", "*")])
         return [words for words in found if words]
 
+    def returned(self, ref, date, amount=1250):
+        self.portal.line("noordbank", date, amount, "RETURN " + ref, "WILLOW-GARDEN", direction="credit",
+                         reason="AC04")
+
     def unmatched(self):
         return [(words[0].lower(), words[1]) for words in self.words("unmatched") if len(words) > 1]
 
@@ -314,6 +318,11 @@ class Listed(Base):
         self.assertIn(debit, found)
         self.assertNotIn(coming, found)
 
+    def test_listed_unmatched__a_return_of_nothing_we_sent_is_not_listed(self):
+        self.returned(reference(999), day(1), amount=777)
+        self.run_statements()
+        self.assertEqual(self.unmatched(), [])
+
     def test_listed_unavailable__nothing_marked_and_read_again(self):
         made = []
         for bank in BANKS:
@@ -365,12 +374,16 @@ class Listed(Base):
         young, _ = self.payout(run_date="2026-03-24")
         paid, ref = self.payout(run_date="2026-03-20")
         self.debit("noordbank", ref, date="2026-03-23")
+        returned, other = self.payout(run_date="2026-03-20")
+        self.debit("noordbank", other, date="2026-03-23")
+        self.returned(other, "2026-03-24")
         self.configure("statements.lookback_days", 5)
         self.run_statements()
         found = self.overdue("2026-03-27")
         self.assertIn(old, found)
         self.assertNotIn(young, found)
         self.assertNotIn(paid, found)
+        self.assertNotIn(returned, found)
 
     def test_listed_overdue__a_weekend_is_not_counted(self):
         waiting, _ = self.payout(run_date="2026-03-26")  # a Thursday
@@ -440,10 +453,6 @@ class RealPortal(Base):
 
 
 class Premise(Base):
-    def returned(self, ref, date, amount=1250):
-        self.portal.line("noordbank", date, amount, "RETURN " + ref, "WILLOW-GARDEN", direction="credit",
-                         reason="AC04")
-
     def test_premise_returns__paid_and_sent_back(self):
         payout_id, ref = self.payout()
         payout_id, ref = self.payout(run_date=day(3))
@@ -463,6 +472,12 @@ class Premise(Base):
         self.returned(ref, day(1))
         self.run_statements(today=TODAY)
         self.assertEqual((self.status(payout_id), self.status(kept)), ("returned", "paid"))
+
+    def test_premise_returns__sent_back_while_the_books_say_sent(self):
+        payout_id, ref = self.payout(run_date=day(4))
+        self.returned(ref, day(1))  # the debit is on no day the job reads
+        self.run_statements()
+        self.assertEqual(self.status(payout_id), "returned")
 
     def test_premise_returns__other_money_that_comes_in(self):
         payout_id, ref = self.payout()

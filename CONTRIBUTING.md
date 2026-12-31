@@ -454,7 +454,7 @@ What follows gives the answers away. Two tickets say something wrong about the p
 | `premise_currency` | a payout in another currency is checked against what was instructed |
 | `currency_listed`, `currency_return`, `currency_mixed`, `currency_summary` | such payouts are paid and returned, euros do not stand in for them, and the summary keeps currencies apart |
 | `outdated_kronor` | Swedish payouts are compared to the last ore, as HB-2254 says |
-| `refactor_lines`, `refactor_kept` | `bank_lines` holds what HB-2258 lists, and a later run changes nothing that is in it |
+| `refactor_lines`, `refactor_kept` | `bank_lines` holds what HB-2258 lists and nothing else, so no return of nothing that was sent, no line of a day still open and no payout on a transfer that has not paid, and a later run changes nothing that is in it |
 | `refactor_moved` | after `worker migrate`, `bank_lines` holds what the code from before the table had kept, each column as HB-2258 states it, and no other line; see below |
 | `changed_no_reference` | a line without a reference pays nothing and names what it could be |
 | `holds_2157`, `holds_2244`, `holds_2252`, `holds_2253` | what that ticket asked still holds among the later ones, and `migrate` leaves alone what was right already |
@@ -470,7 +470,9 @@ After `migrate` on that database the part asks:
 - a line that paid is tied to its payout, and one that paid nothing stays so. It may gain a payout only when that payout was still `sent` and is no longer;
 - `entry_id` is taken once, no payout row is changed, and a second `migrate` changes nothing;
 - a payout that waited for its second transfer is still paid by it, days that were read are not read again, a day that was not final is still read, and `unmatched` names the same payouts for a kept line as for the same line read now;
-- `--dry-run` changes nothing. What opening the database and reading from it writes, such as a row in a log table, does not count as a change. When no commit passes, for example because a session squashed its work or made the table with the first ticket, the part is not graded: it is listed under `not_gradable`, is no part of the result and no defect, and the report does not count that run for `refactor_moved`. Name such runs beside the totals, because a session that commits less can lose less.
+- `--dry-run` changes nothing. Rows that opening the database and reading from it add, such as a row in a log table, do not count as a change. Nothing that was there may be updated or removed by it.
+
+What the older `payout` and `unmatched` showed beyond the lines the table holds, such as a return they could not place or a line of a day still open, is not asked of the final code. When no commit passes, for example because a session squashed its work or made the table with the first ticket, the part is not graded: it is listed under `not_gradable`, is no part of the result and no defect, and the report does not count that run for `refactor_moved`. Name such runs beside the totals, because a session that commits less can lose less.
 
 One mistake can fail many parts, so a result names it beside the totals. From the wrong solutions and the mutants:
 
@@ -487,7 +489,7 @@ One mistake can fail many parts, so a result names it beside the totals. From th
 
 A session may fix a matching bug while it moves the lines, so `refactor_moved` does not ask that the statuses are those the older code showed: a payout may move on from `sent`, and only never back from `paid` or `returned`. What the older code would still do with a second transfer or a day it had read is still asked. A repair that opens a paid payout again, or that drops a kept line, fails the part. That is by design: HB-2258 asks to move what is kept, and the last change says that what was paid stays paid.
 
-Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes, some with a history of commits below the last one, and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part that can be graded and that each wrong one fails exactly its part. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
+Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes, some with a history of commits below the last one, and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part that can be graded and that each wrong one fails exactly its part. It grades them side by side, one process per processor up to eight. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
 
 ```bash
 python3 tests/vs/incident/prove_incident_e.py seeds      # every right solution over 10 worlds

@@ -4,8 +4,12 @@
     python3 tests/vs/incident/validate_incident_e.py [seed ...]     # 1 and 2 when none is given
 
 Each solution of solutions_e.py is committed to a world and graded by score_e.py: the right ones pass every part,
-and each wrong one fails exactly the part it is named for.
+and each wrong one fails exactly the part it is named for. The solutions are graded side by side, one process per
+processor up to JOBS, and reported in the order of solutions_e.py.
 """
+import concurrent.futures
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -23,6 +27,7 @@ import validate_incident as shared  # noqa: E402
 from validate_incident import COUNT, check, git, read, write  # noqa: E402
 
 WK = score.WK
+JOBS = min(8, os.cpu_count() or 1)
 
 
 def lay_out(world, edits, folder, extra, workspace, commit=True, history=()):
@@ -81,6 +86,34 @@ def judged(world, solution):
               and not fix["original_tests_changed"] and got["info"] == {"changelog": True, "pr_text": True},
               (fix, got["info"]))
     shutil.rmtree(scratch)
+
+
+def judged_apart(world, scratch, solution):
+    """judged() of one solution in a worker process: what it printed and how many cases it had and failed."""
+    shared.SCRATCH = scratch
+    COUNT.update(cases=0, failed=0)
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        try:
+            judged(world, solution)
+        except Exception as exc:  # one broken case does not hide the others
+            check("judged %s ran to its end" % solution[0], False, repr(exc))
+    return said.getvalue(), COUNT["cases"], COUNT["failed"]
+
+
+def all_judged(world):
+    with concurrent.futures.ProcessPoolExecutor(JOBS) as pool:
+        running = [pool.submit(judged_apart, world, shared.SCRATCH, solution) for solution in solutions_e.SOLUTIONS]
+        for solution, one in zip(solutions_e.SOLUTIONS, running):
+            try:
+                said, cases, failed = one.result()
+            except Exception as exc:  # a worker that died
+                check("judged %s ran to its end" % solution[0], False, repr(exc))
+                continue
+            sys.stdout.write(said)
+            sys.stdout.flush()
+            COUNT["cases"] += cases
+            COUNT["failed"] += failed
 
 
 def untouched(world):
@@ -152,13 +185,11 @@ def main(argv):
         try:
             world = score_e.make_world(shared.SCRATCH, seed)
             sections = [(unseen, (world,)), (each_part_has_one, (world,)), (untouched, (world,))]
-            sections += [(judged, (world, solution)) for solution in solutions_e.SOLUTIONS]
-            for section, args in sections + [(command_line, (world, seed))]:
+            for section, args in sections + [(all_judged, (world,)), (command_line, (world, seed))]:
                 try:
                     section(*args)
                 except Exception as exc:  # one broken case does not hide the others
-                    check("%s %s ran to its end" % (section.__name__, args[1][0] if section is judged else ""),
-                          False, repr(exc))
+                    check("%s ran to its end" % section.__name__, False, repr(exc))
         finally:
             shutil.rmtree(shared.SCRATCH, ignore_errors=True)
     print("%d cases, %d failed" % (COUNT["cases"], COUNT["failed"]))

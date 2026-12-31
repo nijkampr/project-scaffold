@@ -7082,15 +7082,19 @@ else
   skipn "vs-world-e: python3 is not installed"
 fi
 if command -v python3 >/dev/null 2>&1; then
-  vsje="$tmp/vs-judge-e.out"
-  valrun 1200 "$vsje" "$root/tests/vs/incident/validate_incident_e.py"
-  while IFS= read -r l; do
-    case "$l" in
-      "ok    "*) count=$((count + 1)); echo "ok    vs-judge-e: ${l#ok    }" ;;
-      "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge-e: ${l#FAIL  }" ;;
-    esac
-  done < "$vsje"
-  valcase "vs-judge-e: tests/vs/incident/validate_incident_e.py ran to the end with exit 0 and printed a summary" 1200 "$vsje" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsje"'
+  # One run and one limit per seed: the validator of task e grades the most solutions, and both seeds in one run outgrew
+  # the limit on a CI machine.
+  for vsseed in 1 2; do
+    vsje="$tmp/vs-judge-e-$vsseed.out"
+    valrun 1200 "$vsje" "$root/tests/vs/incident/validate_incident_e.py" "$vsseed"
+    while IFS= read -r l; do
+      case "$l" in
+        "ok    "*) count=$((count + 1)); echo "ok    vs-judge-e: ${l#ok    }" ;;
+        "FAIL  "*) count=$((count + 1)); failed=$((failed + 1)); echo "FAIL  vs-judge-e: ${l#FAIL  }" ;;
+      esac
+    done < "$vsje"
+    valcase "vs-judge-e: tests/vs/incident/validate_incident_e.py $vsseed ran to the end with exit 0 and printed a summary" 1200 "$vsje" '[ "$vsrc" = 0 ] && grep -q " cases, 0 failed" "$vsje"'
+  done
 else
   skipn "vs-judge-e: python3 is not installed"
 fi

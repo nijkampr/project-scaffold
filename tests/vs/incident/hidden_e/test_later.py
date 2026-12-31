@@ -504,6 +504,7 @@ class Currency(Base):
 
 class Table(Base):
     def test_refactor_lines__what_the_dashboard_reads(self):
+        self.split()
         paid, ref = self.payout()
         returned, other = self.payout(amount=2250)
         pounds, third = self.foreign(amount=1250)
@@ -513,8 +514,14 @@ class Table(Base):
         fx = self.foreign_debit(third, 1475, 1250)
         charge = self.portal.line("noordbank", day(1), 90, "CHARGES", "NOORDBANK")
         self.portal.line("noordbank", day(1), 500000, "TRANSFER FROM OWN ACCOUNT", "LARKSPUR", direction="credit")
+        # one of two transfers, a return of nothing we sent, and a day the bank has not closed
+        _, waiting = self.payout(bank="kadebank")
+        half = self.part("kadebank", waiting, 1, 750)
+        self.back("noordbank", reference(999), amount=777)
+        self.portal.line("noordbank", day(0), 70, "CHARGES", "NOORDBANK")
         self.run_statements()
         self.assertEqual(self.bank_lines(), {
+            half: ("kadebank", day(1), "debit", 750, "EUR", None),
             one: ("noordbank", day(1), "debit", 1250, "EUR", paid),
             two: ("noordbank", day(2), "debit", 2250, "EUR", returned),
             back: ("noordbank", day(1), "credit", 2250, "EUR", returned),
@@ -612,8 +619,11 @@ class Moved(Base):
         rank = {"sent": 0, "paid": 1, "returned": 2}
         payouts, unmatched = self.shown(before["payouts"])
         table = self.rows_of_the_table(before, open_day_out)
+        # what the older code showed beyond the lines the table holds is not asked of the final code
+        outside = set(before["never"]) | set(before["open"])
         for payout_id, (status, entries) in before["payouts"].items():
             self.assertGreaterEqual(rank[payouts[payout_id][0]], rank[status], payout_id)
+            entries = [entry for entry in entries if entry not in outside]
             self.assertEqual(set(entries) - set(payouts[payout_id][1]), set(), payout_id)
             for entry in entries:
                 self.assertIn(entry, table)
@@ -622,12 +632,13 @@ class Moved(Base):
                 elif table[entry][-1] is not None:  # tied since: only once it is paid
                     self.assertEqual(table[entry][-1], payout_id, entry)
                     self.assertNotEqual(payouts[payout_id][0], "sent", entry)
-        for entry in before["unmatched"]:
+        for entry in set(before["unmatched"]) - outside:
             self.assertIn(entry, table)
             payout_id = table[entry][-1]
             if payout_id is None:
                 self.assertIn(entry, unmatched)
-            else:  # matched since, by a fix of the older code: only a payout that was still waiting
+            elif entry not in before["payouts"].get(payout_id, ["", []])[1]:  # not one the older code showed as paid too
+                # matched since, by a fix of the older code: only a payout that was still waiting
                 self.assertEqual(before["payouts"].get(payout_id, [""])[0], "sent", entry)
                 self.assertNotEqual(payouts[payout_id][0], "sent", entry)
 
