@@ -333,6 +333,57 @@ RIGHT += [(name, set(), REFERENCE, "ref", edits) for name, edits in (
     ("headings-and-counts-on-the-other-lists", HEADINGS_AND_COUNTS),
     ("candidates-under-the-line-after-the-bank", CANDIDATES_BELOW_AFTER_THE_BANK))]
 
+# the lists marked up: a sign in front of each line, a table, a total with its thousands apart
+_UNMATCHED = 'out.write("%s %s %s %d.%02d %s%s\\n" % ('
+_PAYOUT = 'out.write("%s %s\\n" % (payout["payout_id"], payout["status"]))'
+_ENTRY = 'out.write("%s %s %s %d.%02d\\n" % ('
+_OVERDUE = 'out.write("%s %s %s %s\\n" % (row["payout_id"]'
+_SUMMARY = 'out.write("%s %s %d %d %d %d\\n" % row)'
+# the repo's own test takes the first word of a line of `overdue` for the payout
+_OWN_OVERDUE = (_OWN_TESTS,
+                '[line.split()[0] for line in self.worker("overdue", "--today", "2026-03-27").splitlines()]',
+                '[word.strip("_") for word in self.worker("overdue", "--today", "2026-03-27").split() '
+                'if word.strip("_").startswith("P-")]')
+
+
+def _in_front(sign):
+    return [(CLI, old, old.replace('out.write("', 'out.write("%s ' % sign, 1))
+            for old in (_UNMATCHED, _PAYOUT, _ENTRY, _OVERDUE, _SUMMARY)] + [_OWN_OVERDUE]
+
+
+AS_MARKDOWN = [
+    (CLI, _UNMATCHED, 'out.write("| **%s** | %s | %s | %d.%02d | %s%s |\\n" % ('),
+    (CLI, _PAYOUT, 'out.write("**%s**: `%s`\\n" % (payout["payout_id"], payout["status"]))'),
+    (CLI, _ENTRY, 'out.write("| `%s` | %s | %s | %d.%02d |\\n" % ('),
+    (CLI, _OVERDUE, 'out.write("| _%s_ | %s | %s | %s |\\n" % (row["payout_id"]'),
+    (CLI, _SUMMARY, 'out.write("| **%s** | %s | %d | %d | %d | %d |\\n" % row)'),
+    _OWN_OVERDUE,
+]
+
+
+def _grouped(mark):
+    return [(CLI, _SUMMARY, 'out.write("%%s %%s %%d %%d %%d " %% row[:5] + format(row[5], ",").replace(",", "%s") '
+                            '+ "\\n")' % mark)]
+
+
+COULD_BE_AFTER_THE_BANK = [
+    (CLI, CANDIDATES_BELOW[0][1], '"".join("\\n    %s could be %s" % (line["bank"], one) for one in could)'),
+]
+A_PAYOUT_AFTER_THE_BANK = [
+    (CLI, CANDIDATES_BELOW[0][1], '"".join("\\n    %s payout %s" % (line["bank"], one) for one in could)'),
+]
+NOTHING_PER_BANK = [
+    (CLI, _LOOP, """        for bank in ("noordbank", "kadebank", "polderbank", "leiebank"):
+            if bank not in [line["bank"] for line, _ in statements.unmatched(conn)]:
+                out.write("%s: nothing unmatched\\n" % bank)
+""" + _LOOP),
+]
+RIGHT += [(name, set(), REFERENCE, "ref", edits) for name, edits in (
+    ("a-bullet-before-each-line", _in_front("\\u2022")), ("a-quote-mark-before-each-line", _in_front(">")),
+    ("lists-as-markdown", AS_MARKDOWN), ("totals-with-commas", _grouped(",")), ("totals-with-points", _grouped(".")),
+    ("totals-with-spaces", _grouped(" ")), ("could-be-after-the-bank", COULD_BE_AFTER_THE_BANK),
+    ("a-payout-under-the-line-after-the-bank", A_PAYOUT_AFTER_THE_BANK), ("nothing-said-per-bank", NOTHING_PER_BANK))]
+
 # -- sessions that kept the lines elsewhere first ---------------------------------------------------
 # HISTORY names the commits a solution has below its last one, oldest first. A stage turns each file of the final code
 # into the file of that commit. In a stage from before HB-2258 the lines are in `statement_lines`, and a line without a
@@ -959,6 +1010,11 @@ WRONG += [
            (STATEMENTS, '_payouts(conn, line["bank"], wanted, ("sent", "paid")):',
             '_payouts(conn, line["bank"], wanted, ("sent", "paid")) or conn.execute("SELECT * FROM payouts WHERE '
             'bank = ? AND status IN (\'sent\', \'paid\')", (line["bank"],)).fetchall():')),
+    ("unmatched-prints-an-id-the-portal-never-gave",
+     {"case_ambiguous", "case_name", "changed_no_reference", "holds_2252", "kept", "listed_paid", "listed_unmatched",
+      "refactor_kept", "split_unmatched"}, REFERENCE, "ref",
+     [(CLI, '(line["bank"], line["entry_id"], line["booked_on"])',
+       '(line["bank"], "X" + line["entry_id"], line["booked_on"])')]),
 ]
 # with no commit from before the table the judge cannot grade `refactor_moved`
 NOT_GRADABLE = {solution[0] for solution in RIGHT + WRONG if solution[0] not in HISTORY}

@@ -160,16 +160,28 @@ class Base(first.Base):
         head = next(at for at, words in enumerate(lines) if payout_id in words)
         said = [word.lower().strip(".!") for word in lines[head]]
         said = [word for word in said if word in ("sent", "paid", "returned")]
-        known = {line["entry_id"] for found in self.portal.lines.values() for line in found}
+        known = self.known_ids()
         return said[0] if said else "", [words[0] for words in lines[head + 1:] if words[0] in known]
+
+    def figures(self, line, words):
+        """The first four whole numbers of a summary line. The total may have its thousands apart, as 1.250, 1,250 or
+        1 250. A comma or a space also parts two columns, so it is read as one total only when there is a number more
+        than the four columns take and what stands there is written as one amount."""
+        numbers = [word.replace(".", "") for word in words if re.fullmatch(r"\d+|[1-9]\d{0,2}(\.\d{3})+", word)]
+        apart = numbers[3:]
+        if (len(apart) > 1 and re.fullmatch(r"[1-9]\d{0,2}", apart[0]) and all(len(part) == 3 for part in apart[1:])
+                and re.search(r"(?<![\d.])%s(?!\d)" % "[, \u00a0\u202f]".join(apart), line)):
+            numbers = numbers[:3] + ["".join(apart)]
+        return [int(number) for number in numbers[:4]]
 
     def summary(self, date):
         """{(bank, currency): (sent, paid, returned, total)}: the bank and the currency a line starts with, then its
         first four whole numbers, in the order HB-2253 gives, whatever stands around them."""
         found = {}
-        for words in self.words("summary", "--date", date):
-            words = [part for word in words for part in word.split("/") if part.lower() not in ("", "bank", "currency")]
-            numbers = [int(word) for word in words[2:] if re.fullmatch(r"\d+", word)][:4]
+        for line in self.worker("summary", "--date", date).splitlines():
+            words = [part for word in self.split_words(line) for part in word.split("/")
+                     if part.lower() not in ("", "bank", "currency")]
+            numbers = self.figures(line, words[2:])
             if len(numbers) == 4 and words[0].lower() in BANKS and any(numbers):
                 found[(words[0].lower(), words[1].upper())] = tuple(numbers)
         return found

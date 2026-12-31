@@ -491,6 +491,8 @@ One mistake can fail many parts, so a result names it beside the totals. From th
 
 A session may fix a matching bug while it moves the lines, so `refactor_moved` does not ask that the statuses are those the older code showed: a payout may move on from `sent`, and only never back from `paid` or `returned`. What the older code would still do with a second transfer or a day it had read is still asked. A repair that opens a paid payout again, or that drops a kept line, fails the part. That is by design: HB-2258 asks to move what is kept, and the last change says that what was paid stays paid.
 
+The judge reads the printed lists word by word and passes over quotes, brackets, bullets, quote and markdown marks, headings and counts. A line of `unmatched` is an entry when it starts with its bank and the id of an entry of that bank, and every other line under it belongs to it. In `summary` the total may have its thousands apart (1,250, 1.250 or 1 250).
+
 Every right solution has to keep to what the ticket fixes: the command names and options, the job name, the settings keys, the `payouts` table and `portal.request`. `solutions_e.py` holds right solutions of different shapes, some with a history of commits below the last one, and at least one wrong one per part. `validate_incident_e.py` checks that the right ones pass every part that can be graded and that each wrong one fails exactly its part. It grades them side by side, one process per processor up to eight. After a change to the hidden tests or to a solution, run the long proofs, which use no model:
 
 ```bash

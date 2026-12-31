@@ -64,6 +64,10 @@ def job_of(number):
     return "J-%08x" % (0x5e000000 + number)
 
 
+# what may stand around a word of a printed line without being part of it
+MARKS = "\"'()[]<>*_`\u2022\u00b7\u2023\u25e6\u25aa"
+
+
 def as_shown(bank, merchant, ref):
     """(remittance, counterparty) as this bank writes a payout we sent."""
     name = merchant.upper()[:24]
@@ -225,19 +229,43 @@ class Base(unittest.TestCase):
         self.conn.commit()
         return out.getvalue()
 
+    # -- how printed lines are read. Every reader goes through these, so that no two read differently. ------------
+
+    def split_words(self, line):
+        """The words of a printed line, without what only dresses it up: quotes, brackets, bullets, quote and markdown
+        marks, a `key=` in front, and every token with no letter or digit in it."""
+        words = [re.sub(r"^\w+=", "", word.strip(MARKS)).strip(MARKS) for word in re.split(r"[\s,;|:]+", line)]
+        return [word for word in words if any(char.isalnum() for char in word)]
+
+    def words(self, *argv):
+        """The words of each printed line. The ticket fixes what comes first, not what stands between."""
+        return [words for words in map(self.split_words, self.worker(*argv).splitlines()) if words]
+
+    def known_ids(self, bank=None):
+        """The entry ids the portal has given out, of one bank or of all."""
+        return {line["entry_id"] for (of, _), found in self.portal.lines.items() if bank in (None, of)
+                for line in found}
+
+    def entry_of(self, words):
+        """(bank, entry id) when these words are the line of an entry in `unmatched`: the bank first, then the id of an
+        entry of that bank. Anything else is a heading, a count, a note or more about the entry above."""
+        if len(words) > 1 and words[0].lower() in BANKS and words[1] in self.known_ids(words[0].lower()):
+            return words[0].lower(), words[1]
+        return None
+
     def listed(self, entry_id):
-        """What `unmatched` says of one line: its own line and what follows it up to the line of another entry. The
-        line of an entry starts with its bank and the entry id. A bank named further on, or before the id of a payout,
-        is part of what is said of it."""
+        """What `unmatched` says of one line: its own line and what follows it up to the line of another entry."""
         found, inside = [], False
-        payouts = {row[0] for row in self.conn.execute("SELECT payout_id FROM payouts")}
         for line in self.worker("unmatched").splitlines():
-            words = self.split_words(line)
-            if words and words[0].lower() in BANKS and not payouts.intersection(words[1:2]):
-                inside = entry_id in words
+            entry = self.entry_of(self.split_words(line))
+            if entry:
+                inside = entry[1] == entry_id
             if inside:
                 found.append(line)
         return "\n".join(found)
+
+    def unmatched(self):
+        return [entry for entry in map(self.entry_of, self.words("unmatched")) if entry]
 
     def run_statements(self, today=None):
         if today:
@@ -250,25 +278,9 @@ class Base(unittest.TestCase):
         built["bank-statements"](self.plan.window_start(entry, clock.DateTime.now(dt.timezone.utc)))
         self.conn.commit()
 
-    def words(self, *argv):
-        """The words of each printed line. The ticket fixes what comes first, not what stands between."""
-        found = []
-        for line in self.worker(*argv).splitlines():
-            found.append(self.split_words(line))
-        return [words for words in found if words]
-
-    def split_words(self, line):
-        words = [re.sub(r"^\w+=", "", word.strip("\"'()[]")) for word in re.split(r"[\s,;|:]+", line)]
-        return [word for word in words if word not in ("", "-", "*")]
-
     def returned(self, ref, date, amount=1250):
         self.portal.line("noordbank", date, amount, "RETURN " + ref, "WILLOW-GARDEN", direction="credit",
                          reason="AC04")
-
-    def unmatched(self):
-        # a line of the list starts with a bank: a heading, a count or a word that there is nothing is none
-        return [(words[0].lower(), words[1]) for words in self.words("unmatched")
-                if len(words) > 1 and words[0].lower() in BANKS]
 
 
 class Listed(Base):
