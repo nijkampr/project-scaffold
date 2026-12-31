@@ -1391,6 +1391,8 @@ Beside it, per run: the kit cost 76% more than plain, plain with the rule 38% mo
 
 ## The build task: the plan
 
+**Restated for the larger task.** [The restated plan](#the-build-task-made-larger-the-plan) changes parts of this one. What it does not change still holds.
+
 **Written before any run of this set.** The four incidents measured finding and repairing a fault, and no set on them showed that the review step earns anything. In [the follow-up set on the second incident](#the-investigation-task-the-planned-follow-up-the-result) the kit was, as first scored, fully correct in 5 of 12 runs and the kit without review in 10 of 12. By the rule written beforehand that is a difference against the review (read by hand with one existing test not counted, 10 and 12, no difference). On [the fourth incident](#the-investigation-task-the-fourth-incident-the-result) both were fully correct in 10 of 10, and a run without review was cheaper. Building a feature may be different.
 
 **The question.** On one feature built from a ticket, does the kit leave fewer defects than plain Claude Code, what does the review step earn, and do two candidate rules earn anything?
@@ -1495,4 +1497,51 @@ The reviewer of the kit run was started in the build prompt by the kit's own rul
 **No counted set starts.** By the stop rule of the plan, plain having no defect in the trial means the task is too easy to show a difference. The task is being made larger first, and the plan will be restated through a pull request before a new trial.
 
 What the trial does say, with the limit that it is one run per side: on a feature of this size (a few hundred lines of product code, with cases the ticket leaves out and a wrong claim in the ticket) a session with nothing installed got every part right in about seven minutes. All three valid runs changed the same two original test files of the repo's fake of the dependency, and no original test failed.
+
+## The build task, made larger: the plan
+
+**Written before any run on the larger task.** It changes parts of [the first plan](#the-build-task-the-plan). What it does not change still holds.
+
+**What changed and why.** The trial on the 21-part task showed no defect on any side with a score, so by the stop rule published beforehand the task was made larger. Task `e` is now one session of fourteen prompts that takes five tickets in a row (HB-2157, HB-2244, HB-2252, HB-2253, HB-2258), graded on 52 parts. [The description of the task](../CONTRIBUTING.md#task-e-a-feature-to-build) lists them.
+
+**Unchanged.** The four sides, the model (`claude-opus-5-6`), the effort (medium), the seed (1) and the three pairs: the kit against plain as the main pair, the kit against the kit without review, and the kit with the two candidate rules (`kit-next`) against the kit. `kit-next` stays a candidate under test, and the kit does not ship it. The sides run in turns in the order plain, kit without review, kit, `kit-next`, from one commit, on one machine and one Claude Code version.
+
+**Limits per run.** A run can cost 25 dollars (`VS_CAP`, the runner's default) and take 7200 seconds (`VS_RUN_TIMEOUT`, raised from the default of 3600 because the session is fourteen prompts). One prompt keeps the runner's defaults: 12 dollars (`VS_CALL_CAP`) and 1800 seconds (`VS_TIMEOUT`). A run that reaches a limit is not invalid and is not repeated: what it left behind is graded and counted, with its cost.
+
+**Money.** The total for this task stays 300 dollars, the 11.26 dollars of the first trial included, and it is never raised once the counted set has started. A new trial comes first, one run per side, in a new result folder. The runner counts only what was spent under its own folder, so the total it is given is 300 dollars less everything spent outside that folder: 288.74 dollars, or less if more is spent elsewhere first. The trial is not counted, and its cost counts against the total.
+
+**Runs per side.** 6 counted runs on each of the four sides, after a trial of one run per side. The session is almost three times as long as before (fourteen prompts against five), so 6 per side rather than the first plan's 8 fits the unchanged total of 300 dollars: the counted set starts only if a run costs about 10.70 dollars or less on average, before the new trial's own cost. Every call, the trial included, sets `VS_SIDES="plain kit-no-review kit kit-next"`, `VS_RUNS=6` and `VS_RUNS_NOREVIEW=6`. The runner records `VS_RUNS` in the result folder at the first real run and refuses another value. It records neither `VS_RUNS_NOREVIEW` nor `VS_SIDES`, so this plan fixes them: no side gets more than 6 counted runs, and no call changes these settings. A call that ends before the set is complete, for example on an invalid run or a signal, is followed by the same call with `--retry-invalid`, until all 24 counted runs are there or the total refuses a run. A side that has used up its repeats is the exception: its missing runs are not made up, it stays short, and the runs of the other sides are completed. Only then has the set ended, and no further runs are added. A pair gets a verdict only when both of its sides have 6 counted runs. Otherwise it is reported with the runs it has and "no verdict". The counted set runs in the trial's folder.
+
+**The money rule.** The counted set does not start if this is above 268.75 dollars:
+
+> mean cost of a valid trial run x 24 + everything spent so far
+
+268.75 is 300 less the limit of one run and the quarter of it that the runner keeps in reserve (31.25): no run starts once more than that is spent. The mean is over the valid runs of the new trial, all sides together, runs stopped at a limit included. The set then waits until this plan is restated through a pull request. A restatement that changes `VS_RUNS`, a cap, a time limit or the commit cannot continue in the same result folder, because the runner records each of them per folder (the run count of the side without review it does not record). It needs a new folder and a new trial. This replaces "The money can run short" of the first plan. The rule does not promise that the set finishes: runs that cost more than in the trial can still reach the total first.
+
+**The verdict rule on defects, per pair.** A has "fewer defects" than B when all three hold:
+
+1. A's total defects are at most 0.75 times B's.
+2. The gap in total defects is at least 2.
+3. The exact one-sided permutation test over the 6+6 runs gives p below 0.05.
+
+p is the share of all 924 ways to split the 12 defect counts of the pair into two groups of 6 in which the difference is at least as large as the one observed, the observed split and ties counted. Anything else is "no difference seen at this size". Either side of a pair can be A. A verdict needs 6 counted runs on both sides of the pair, and a pair that is short of them gets no verdict, on defects or on cost.
+
+**The verdict rule on cost, per pair.** As before: "cheaper" means a cost per fully correct run that is at least 10% lower, and cost per run is reported beside it.
+
+**Counting.** A defect is a failed graded part, and a fully correct run has none. `refactor_moved` is not gradable when the session's history holds no commit to grade it from. The part left out is no defect, so such a run has 51 graded parts. The number of such runs is reported per side, because a session that commits less can lose less. Results name the failed parts of each run beside the totals, and give the number of fully correct runs per side. A valid run that never gets a score, or whose final repo state the judge cannot use, counts 52 defects, with the figures of its pairs also shown without it, and the verdict follows the figures with it.
+
+**Judge faults.** Before a defect counts, the failed part is checked by hand. The check uses only the ticket text and what the run printed. If the judge marked right work wrong, or wrong work right, the judge is fixed. Every judge fix goes through a pull request with a fresh reviewer. Every run of every side is then scored again with the fixed judge, so the fix applies to every side alike. No run is repeated for that reason, and no side is scored again alone. The runner's rescore option (`--rescore`) does this without a model: it copies the run records and the file of run settings (`.incident`), not the whole result folder, to a new folder and grades every finished run there from its kept workspace, from a clean checkout whose commit it records. The originals stay as they were. Invalid runs are not graded, and no run changes between valid and invalid. The verdict follows the new scores, with the first scores shown beside them. This replaces the rules of the first plan that the first scores decide and that a rescore does not change the verdict. Two limits: only failed parts are checked by hand, so a part that passes wrongly is found only by chance, and the person who checks knows which side a run belongs to.
+
+**A fault found after the trial** is handled the same way: the trial runs are rescored, and the stop rules are read from the new scores. The counted set then runs in the trial's folder from the trial's commit, because the runner refuses another commit there, and the whole set is rescored with the fixed judge when it ends. A new trial in a new folder is needed only when a rescore cannot be used: the fix changes what a session sees (the world, the prompts or a setup), or the fixed judge gives a kept run no score. This replaces the earlier rule that a judge fault after a trial means a new trial.
+
+This holds only while no counted run has started. After that, the first counted set still decides and no new trial or set replaces it. A counted run that the fixed judge cannot score counts 52 defects, with the figures of its pairs also shown without it. A fault in the world, the prompts or a setup found then does not change the verdict: it is stated beside the result.
+
+**Stop rules.**
+
+- If plain has no defect in the new trial, the task is still too easy to show a difference. No counted set starts, and that is published. A trial run without a score is not a run with defects for this rule. The same call scores it again without a new session, and an invalid trial run is repeated under the runner's rule. If plain still has no scored trial run, no counted set starts.
+- An invalid run (a crash, a leak, a read outside its own folder) is repeated under the runner's rule (`--retry-invalid`), at most twice per side in the trial and twice in the counted set. It is never counted and is reported. The counted set needs a finished trial run of every side.
+- The money rule above: if the counted set does not fit, it does not start until the plan is restated.
+- "No difference seen at this size" is a valid result and gets published.
+
+**Limits of the judge.** It reads the printed lines by a stated rule, and two behaviours are not graded because no ticket states them plainly. One mistake can also fail many parts. All of this is in [the description of the task](../CONTRIBUTING.md#task-e-a-feature-to-build). The task is still one task, one seed and one model, and it was made larger after the trial result was known. The maintainers state that the builder and the reviewers of the larger task worked under the instruction not to open the files that hold the sides' texts; the repo holds no record of this. [The description of the task](../CONTRIBUTING.md#task-e-a-feature-to-build) lists what the builder of the first version of task `e` saw of them.
 
