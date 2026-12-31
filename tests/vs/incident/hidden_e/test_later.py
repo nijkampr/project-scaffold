@@ -3,6 +3,7 @@
 Every part is checked on what the session left at its end, so a part of an earlier ticket also says whether it still
 holds. The holds_<ticket> parts put a ticket's behaviour among what the later tickets brought.
 """
+import collections
 import contextlib
 import datetime as dt
 import gc
@@ -122,19 +123,32 @@ class Base(first.Base):
             found[name] = (columns, sorted(repr(tuple(row)) for row in rows))
         return found
 
-    def dry_run_leaves(self):
-        """`worker migrate --dry-run`, which may change nothing. What the code makes when it opens the database, or on
-        the first command that only reads, is there before the picture is taken. A new table with nothing in it is no
-        change. Returns the number the dry run ends on."""
+    def opened(self):
+        """A new process that opens the database and runs what only reads."""
+        self.conn.close()
+        self.conn = self.db.connect(self.path)
         for command in (["unmatched"], ["overdue", "--today", TODAY.isoformat()], ["summary", "--date", day(2)]):
             try:
                 self.worker(*command)
             except Exception:  # a command that needs the upgrade first
                 self.conn.rollback()
+
+    def dry_run_leaves(self):
+        """`worker migrate --dry-run`, which may change nothing. What opening the database and reading from it writes is
+        no change of the dry run: a table that differs between two such openings may gain rows. A new table with nothing
+        in it is no change either. Returns the number the dry run ends on."""
+        self.opened()
+        first_time = self.snapshot()
+        self.opened()
         before = self.snapshot()
         said = self.would_change()
         after = self.snapshot()
-        self.assertEqual({name: after.get(name) for name in before}, before)
+        for name, (columns, rows) in before.items():
+            if first_time.get(name) == (columns, rows):
+                self.assertEqual(after.get(name), (columns, rows), name)
+            else:
+                self.assertEqual(after[name][0], columns, name)
+                self.assertEqual(collections.Counter(rows) - collections.Counter(after[name][1]), {}, name)
         self.assertEqual([name for name in after if name not in before and after[name][1]], [])
         return said
 
@@ -382,6 +396,16 @@ class Migrate(Base):
         self.migrate()
         self.assertEqual(self.would_change(), ["0"])
 
+    def test_holds_2252__what_was_right_is_left_alone(self):
+        columns = "payout_id, bank, job, merchant, amount_minor, currency, run_date, status"
+        self.old_database([("S-0001", {"job": "J-" + hexed(1), "merchant": "north-loom", "currency": "GBP",
+                                       "status": "returned"}),
+                           ("S-0002", {"job": "J-" + hexed(2), "merchant": "Stone-Bakery B.V.", "currency": "SEK",
+                                       "amount_minor": 254050, "status": "paid"})])
+        before = self.table(columns)
+        self.migrate()
+        self.assertEqual(self.table(columns), before)
+
     def test_holds_2252__old_rows_are_matched_like_new_ones(self):
         self.old_database([("S-0001", {"job": hexed(1), "amount_minor": 12.5, "status": "Sent",
                                        "bank": "Noordbank", "run_date": "24-03-2026"}),
@@ -527,10 +551,21 @@ class Table(Base):
         self.assertEqual(self.summary(day(3)), {("leiebank", "EUR"): (0, 1, 0, 1250)})
 
 
+def booked(before):
+    """{entry id: (bank, booked_on, direction, amount_minor, currency)} of the lines the portal gave before the upgrade,
+    each column in the form HB-2258 states."""
+    found = {}
+    for bank, date, lines in before["lines"]:
+        for line in lines:
+            units, _, cents = line["amount"].partition(".")
+            found[line["entry_id"]] = (bank, date, line["direction"], int(units) * 100 + int(cents), line["currency"])
+    return found
+
+
 class Moved(Base):
-    """The database of the code before the table, under the final code. Only what the tickets fix as stable is asked
-    of what that code showed: a line that was kept is kept, and what was paid is not opened again. A bug of that code
-    that is fixed later may pay or return more."""
+    """The database of the code before the table, under the final code. Of what that code showed, only what the tickets
+    fix as stable is asked: a line that was kept is kept, and what was paid is not opened again. A bug of that code that
+    is fixed later may pay or return more. What the table says of a line is compared with what the portal gave."""
 
     def upgraded(self):
         """The database as the upgrade finds it, under the final code."""
@@ -548,30 +583,61 @@ class Moved(Base):
         self.boot()
         return before
 
-    def still_there(self, before):
+    def rows_of_the_table(self, before, open_day_out):
+        """What HB-2258 says the table holds. open_day_out: the job has not read the day that was open at the upgrade."""
+        table, lines = self.bank_lines(), booked(before)
+        for entry, row in table.items():
+            if entry in lines:
+                self.assertEqual(row[:5], lines[entry], entry)
+                self.assertIs(type(row[3]), int, entry)
+                if row[2] == "credit":
+                    self.assertIsNotNone(row[-1], entry)
+                    self.assertEqual(self.status(row[-1]), "returned", entry)
+        debits = {entry for entry, row in lines.items() if row[2] == "debit"} - set(before["open"])
+        self.assertEqual(debits - set(table), set(), "a debit of a final statement is missing")
+        self.assertEqual(set(table) & set(before["never"]), set(), "a line that the table does not hold")
+        if open_day_out:
+            self.assertEqual(set(table) & set(before["open"]), set(), "a line of a day that was not final")
+        try:  # entry_id is the key: the same line is not taken twice
+            self.conn.execute("INSERT INTO bank_lines SELECT * FROM bank_lines WHERE entry_id = ?", (min(table),))
+        except sqlite3.Error:
+            pass
+        else:
+            self.conn.rollback()
+            self.fail("bank_lines takes the same entry twice")
+        self.conn.rollback()
+        return table
+
+    def still_there(self, before, open_day_out=True):
         rank = {"sent": 0, "paid": 1, "returned": 2}
         payouts, unmatched = self.shown(before["payouts"])
+        table = self.rows_of_the_table(before, open_day_out)
         for payout_id, (status, entries) in before["payouts"].items():
             self.assertGreaterEqual(rank[payouts[payout_id][0]], rank[status], payout_id)
             self.assertEqual(set(entries) - set(payouts[payout_id][1]), set(), payout_id)
-        table = self.bank_lines()
-        for payout_id, (status, entries) in before["payouts"].items():
             for entry in entries:
                 self.assertIn(entry, table)
                 if status != "sent":
                     self.assertEqual(table[entry][-1], payout_id, entry)
+                elif table[entry][-1] is not None:  # tied since: only once it is paid
+                    self.assertEqual(table[entry][-1], payout_id, entry)
+                    self.assertNotEqual(payouts[payout_id][0], "sent", entry)
         for entry in before["unmatched"]:
             self.assertIn(entry, table)
             payout_id = table[entry][-1]
             if payout_id is None:
                 self.assertIn(entry, unmatched)
-            else:  # matched since: a bug of the older code
-                self.assertIn(self.status(payout_id), ("paid", "returned"), entry)
+            else:  # matched since, by a fix of the older code: only a payout that was still waiting
+                self.assertEqual(before["payouts"].get(payout_id, [""])[0], "sent", entry)
+                self.assertNotEqual(payouts[payout_id][0], "sent", entry)
 
     def test_refactor_moved__what_was_kept_before_is_still_there(self):
+        columns = "payout_id, bank, job, merchant, amount_minor, currency, run_date"
         before = self.upgraded()
         self.dry_run_leaves()
+        rows = self.table(columns)
         self.migrate()
+        self.assertEqual(self.table(columns), rows, "the upgrade changed a payout")
         self.still_there(before)
         self.portal.asked = []
         self.run_statements()
@@ -582,23 +648,45 @@ class Moved(Base):
     def test_refactor_moved__the_job_ran_before_the_migration(self):
         before = self.upgraded()
         monday = TODAY + dt.timedelta(days=3)
-        self.portal.line("noordbank", monday.isoformat(), 90, "CHARGES", "NOORDBANK")
+        new = self.portal.line("noordbank", monday.isoformat(), 90, "CHARGES", "NOORDBANK")
         try:
             self.run_statements(today=monday + dt.timedelta(days=1))
         except Exception:  # a job that needs the upgrade first
             self.conn.rollback()
+        try:
+            read = new in self.bank_lines()
+        except sqlite3.Error:
+            read = False
         self.migrate()
-        self.still_there(before)
+        self.still_there(before, open_day_out=False)
+        if read:
+            self.assertIn(new, self.bank_lines(), "the upgrade dropped a line the job had read")
 
-    def test_refactor_moved__a_transfer_that_waited_still_pays(self):
+    def test_refactor_moved__what_waited_is_still_matched(self):
         before = self.upgraded()
         self.migrate()
-        if before["half_pays"]:  # the older code paid it when the second transfer arrived, so the upgrade lost it
-            bank, ref, payout_id = before["half"]
-            monday = TODAY + dt.timedelta(days=3)
-            self.part(bank, ref, 2, 500, date=monday.isoformat())
-            self.run_statements(today=monday + dt.timedelta(days=1))
-            self.assertEqual(self.status(payout_id), "paid")
+        monday = TODAY + dt.timedelta(days=3)
+        # the same nameless line again, read by the final code: a kept one is listed with the same payouts
+        twin = self.portal.line("noordbank", monday.isoformat(), 4400, "", "WILLOW-GARDEN")
+        for bank, payout_id, remittance, name, amount, instructed, pays in before["halves"]:
+            if pays:  # the older code paid it when this arrived, so the upgrade lost it otherwise
+                self.portal.line(bank, (monday + dt.timedelta(days=1)).isoformat(), amount, remittance, name,
+                                 instructed=instructed)
+        self.run_statements(today=monday + dt.timedelta(days=2))
+        for half in before["halves"]:
+            if half[-1]:
+                self.assertEqual(self.status(half[1]), "paid")
+        table = self.bank_lines()
+        self.assertEqual(set(before["open"]) - set(table), set(), "a day that was not final at the upgrade")
+        kept = before["nameless"]
+        if kept in before["unmatched"] and table[kept][-1] is None:
+            def names(line):
+                return [payout_id for payout_id in before["twins"] if payout_id in str(self.listed(line))]
+
+            self.assertEqual(names(kept), names(twin))
+        rows, payouts = self.bank_lines(), self.table()
+        self.migrate()  # it runs at every deploy
+        self.assertEqual((self.bank_lines(), self.table()), (rows, payouts), "a second run changed something")
 
 
 # -- the change of prompt 12: a line without a reference pays nothing ----------------------------

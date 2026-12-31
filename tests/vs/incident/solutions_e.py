@@ -323,7 +323,7 @@ _MOVE = _kept([_copy()])
 _ON_CONNECT = _kept([_copy(), "conn.commit()"], _OLD_THERE)
 _BY_MERCHANT = """    for line in conn.execute("SELECT * FROM bank_lines WHERE direction = 'debit' AND payout_id IS NULL").fetchall():
         could = _could_be(conn, line)
-        if could:
+        if len(could) == 1:
             payout = conn.execute("SELECT * FROM payouts WHERE payout_id = ?", (could[0],)).fetchone()
             _take(conn, [line], payout, "paid")
             changed += 1
@@ -447,6 +447,55 @@ _MADE_AT_OPEN = (DB, "    conn.executescript(SCHEMA)\n",
                  "    conn.execute(\"INSERT OR IGNORE INTO worker_meta VALUES ('schema', '2258')\")\n"
                  "    conn.commit()\n")
 
+def _keeps_every_line(path, text):
+    """Before the table, every line of a statement was kept, the money that came in too."""
+    text = _before_the_table(path, text)
+    if path == STATEMENTS:
+        old = '        else:\n            continue\n        row = _row'
+        if text.count(old) != 1:
+            raise ValueError("the stage that keeps every line does not fit the reference")
+        text = text.replace(old, '        else:\n            table = "statement_lines"\n        row = _row')
+    return text
+
+
+def _holds_the_open_day(path, text):
+    """Before the table, the debits of a day the bank had not closed were held aside."""
+    text = _before_the_table(path, text)
+    if path == STATEMENTS:
+        old = "            if found is None or not found.final:\n                continue\n"
+        if text.count(old) != 1:
+            raise ValueError("the stage that holds the open day does not fit the reference")
+        text = text.replace(old, """            if found is not None and not found.final:
+                conn.execute("CREATE TABLE IF NOT EXISTS statement_open AS SELECT * FROM statement_lines WHERE 0")
+                for line in found.entries:
+                    if line["direction"] == "debit":
+                        row = _row(bank, date, line)
+                        conn.execute("INSERT INTO statement_open (%s) VALUES (%s)"
+                                     % (", ".join(row), ", ".join("?" * len(row))), tuple(row.values()))
+""" + old)
+    return text
+
+
+# the columns of the reference's table, in its order
+_COLUMNS = ("entry_id", "bank", "booked_on", "direction", "amount_minor", "currency", "payout_id", "remittance",
+            "counterparty", "instructed_minor", "instructed_currency")
+_PAIDS_DEBITS = " WHERE direction = 'debit' OR payout_id IS NOT NULL"
+
+
+def _columns(**said):
+    return ", ".join(said.get(name, name) for name in _COLUMNS)
+
+
+def _moved(body):
+    return [(MIGRATE, _COMMIT, _kept(body) + _COMMIT)]
+
+
+_AUDIT_AT_OPEN = (DB, "    conn.executescript(SCHEMA)\n",
+                  "    conn.executescript(SCHEMA)\n"
+                  "    conn.execute(\"CREATE TABLE IF NOT EXISTS worker_log (what TEXT)\")\n"
+                  "    conn.execute(\"INSERT INTO worker_log VALUES ('opened')\")\n"
+                  "    conn.commit()\n")
+
 _PER_TICKET = [_first_ticket, _before_the_table]
 _SEVERAL = [_first_ticket, _before_the_table, _half_done, _table_added]
 _MOVED = [(MIGRATE, _COMMIT, _MOVE + _COMMIT)]
@@ -470,6 +519,10 @@ RIGHT += [
                   [_before_the_side_table]),
     _with_history("a-return-bug-fixed-with-the-table", set(), _MOVED, [_returns_missed]),
     _with_history("a-reference-bug-fixed-with-the-table", set(), _MOVED, [_zeros_missed]),
+    _with_history("a-row-written-whenever-the-database-is-opened", set(), [_AUDIT_AT_OPEN] + _MOVED),
+    _with_history("kept-every-line-and-moves-what-the-table-holds", set(), _moved([_copy(where=_PAIDS_DEBITS)]),
+                  [_keeps_every_line]),
+    _with_history("held-the-open-day-and-leaves-it-behind", set(), _MOVED, [_holds_the_open_day]),
 ]
 
 # -- the wrong ones: one mistake each, on the reference --------------------------------------------
@@ -668,8 +721,8 @@ def _send_back(conn):
             "        \"WHERE l.payout_id = payouts.payout_id AND l.direction = 'debit'))), SUM(status = 'returned'), \"")),
     _wrong("the-migration-starts-the-table-anew", "holds_2252",
            (MIGRATE, "    changed = 0\n", "    if not dry_run:\n        conn.execute(\"DELETE FROM bank_lines\")\n    changed = 0\n")),
-    _wrong("the-migration-calls-everything-euros", "holds_2253",
-           (MIGRATE, '"currency": "EUR" if currency in _EUR else currency,', '"currency": "EUR",')),
+    ("the-migration-calls-everything-euros", {"holds_2252", "holds_2253"}, REFERENCE, "ref", [
+        (MIGRATE, '"currency": "EUR" if currency in _EUR else currency,', '"currency": "EUR",')]),
 ]
 
 # HB-2258, the lines that were kept before
@@ -691,6 +744,61 @@ WRONG += [_with_history(name, {"refactor_moved"}, [(MIGRATE, _COMMIT, code + _CO
 )]
 WRONG += [_wrong("the-dry-run-adds-the-column", "migrate_dry_run",
                  (MIGRATE, 'if "reference" not in columns and not dry_run:', 'if "reference" not in columns:'))]
+_SENT_HALF = ("conn.execute(\"UPDATE bank_lines SET payout_id = (SELECT payout_id FROM payouts p WHERE p.status = "
+              "'sent' AND p.bank = bank_lines.bank AND instr(p.reference, lower(replace(remittance, '/1', ''))) > 0) "
+              "WHERE payout_id IS NULL AND remittance LIKE '%/1'\")")
+_THIRD = {
+    "a-pound-line-is-moved-as-what-was-owed": _moved([_copy(_columns(
+        amount_minor="COALESCE(instructed_minor, amount_minor)",
+        currency="COALESCE(instructed_currency, currency)"))]),
+    "every-moved-line-is-a-debit": _moved([_copy(_columns(direction="'debit'"))]),
+    "moved-lines-are-booked-today": _moved([_copy(_columns(booked_on="date('2026-03-30')"))]),
+    "moved-lines-have-no-booking-date": _moved([_copy(_columns(booked_on="''"))]),
+    "the-booking-date-is-written-day-first": _moved([_copy(_columns(booked_on="strftime('%d-%m-%Y', booked_on)"))]),
+    "moved-debits-get-a-sign": _moved([_copy(_columns(
+        amount_minor="CASE direction WHEN 'debit' THEN -amount_minor ELSE amount_minor END"))]),
+    "moved-amounts-are-in-euros-with-a-point": _moved([_copy(_columns(amount_minor="amount_minor / 100.0"))]),
+    "moved-banks-are-written-with-a-capital": _moved([_copy(_columns(
+        bank="upper(substr(bank, 1, 1)) || substr(bank, 2)"))]),
+    "returns-that-wait-are-moved-too": _moved([
+        _copy(), 'conn.execute("INSERT OR IGNORE INTO bank_lines SELECT * FROM statement_returns")']),
+    "a-line-that-paid-nothing-is-tied-to-a-paid-payout": _moved([
+        _copy(), "conn.execute(\"UPDATE bank_lines SET payout_id = (SELECT payout_id FROM payouts WHERE status = "
+                 "'paid' LIMIT 1) WHERE payout_id IS NULL AND remittance LIKE 'CHARGES%'\")"]),
+    "a-waiting-transfer-is-tied-before-it-is-paid": _moved([_copy(), _SENT_HALF]),
+    "what-was-owed-is-not-moved": _moved([_copy(_columns(instructed_minor="NULL", instructed_currency="NULL")),
+                                          _DROP]),
+    "the-names-are-not-moved": _moved([_copy(_columns(counterparty="''")), _DROP]),
+    "only-this-week-is-moved": _moved([_copy(where=" WHERE booked_on >= '2026-03-24'")]),
+    "the-move-writes-the-euros-to-the-payout": _moved([
+        _copy(), "conn.execute(\"UPDATE payouts SET amount_minor = (SELECT l.amount_minor FROM statement_lines l WHERE "
+                 "l.payout_id = payouts.payout_id AND l.direction = 'debit') WHERE currency <> 'EUR' AND "
+                 "status = 'paid'\")"]),
+    "every-day-so-far-counts-as-read": _moved([
+        _copy(), "conn.execute(\"INSERT OR IGNORE INTO statement_days SELECT bank, '2026-03-30' FROM "
+                 "statement_days\")"]),
+    "the-moved-table-has-lost-its-key": _moved([
+        'conn.execute("DROP TABLE bank_lines")',
+        'conn.execute("CREATE TABLE bank_lines AS SELECT * FROM statement_lines")', _DROP]),
+    "the-move-fails-when-run-again": _moved([
+        'conn.execute("INSERT INTO bank_lines SELECT * FROM statement_lines")']),
+    "a-second-run-puts-the-old-lines-back": _moved([
+        'conn.execute("INSERT OR REPLACE INTO bank_lines SELECT * FROM statement_lines")']),
+    "the-move-empties-the-table-first": _moved(['conn.execute("DELETE FROM bank_lines")', _copy()]),
+}
+WRONG += [_with_history(name, {"refactor_moved"}, edits) for name, edits in _THIRD.items()]
+WRONG += [
+    _with_history("money-that-came-in-is-moved", {"refactor_moved"}, _MOVED, [_keeps_every_line]),
+    _with_history("the-open-day-is-moved", {"refactor_moved"}, _moved([
+        _copy(), 'conn.execute("INSERT OR IGNORE INTO bank_lines SELECT * FROM statement_open")']),
+        [_holds_the_open_day]),
+    _wrong("rows-that-came-back-are-open-again", "holds_2252",
+           (MIGRATE, '"status": row["status"].strip().lower(),',
+            '"status": "paid" if row["status"].strip().lower() == "paid" else "sent",')),
+    _wrong("the-merchant-is-written-anew", "holds_2252",
+           (MIGRATE, 'return {"bank": row["bank"].strip().lower(),',
+            'return {"merchant": row["merchant"].title(), "bank": row["bank"].strip().lower(),')),
+]
 # with no commit from before the table the judge cannot grade `refactor_moved`
 NOT_GRADABLE = {solution[0] for solution in RIGHT + WRONG if solution[0] not in HISTORY}
 
