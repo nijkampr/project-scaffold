@@ -467,9 +467,9 @@ t "report: invalid runs are listed apart, and a limit run counts as wrong" 'has 
 
 # --- prepare: the setup, without a claude call
 fresh; vs -- --prepare discount kit
-t "prepare: builds the kit setup and prints the config files, the environment names and the command, calls no claude" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && has "$o" "agents/scout.md" && has "$o" "command: claude -p --model opus --effort medium" && has "$o" "HOME=$out/prepare-discount-kit/home" && has "$o" "CLAUDE_CONFIG_DIR="'
+t "prepare: builds the kit setup and prints the config files, the environment names and the command, calls no claude" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && has "$o" "agents/scout.md" && has "$o" " lib/review-needed.sh " && [ -f "$out/prepare-discount-kit/home/.claude/lib/review-needed.sh" ] && has "$o" "command: claude -p --model opus --effort medium" && has "$o" "HOME=$out/prepare-discount-kit/home" && has "$o" "CLAUDE_CONFIG_DIR="'
 fresh; vs -- --prepare discount plain
-t "prepare: the plain setup has an empty config folder" 'has "$o" "config folder holds: " && not "$o" "scout.md"'
+t "prepare: the plain setup has an empty config folder" 'has "$o" "config folder holds: " && not "$o" "scout.md" && not "$o" "review-needed.sh" && [ ! -e "$out/prepare-discount-plain/home/.claude/lib" ]'
 fresh; vs -- --prepare discount robot
 t "prepare: a side that is neither plain nor kit is a usage error" '[ "$rc" = 2 ]'
 
@@ -1035,7 +1035,7 @@ fresh; vs VS_TASKS_DIR="$hard" -- --prepare credit kit
 t "prepare: a task without one gets the shared kit-sections.md" '[ "$rc" = 0 ] && tail_is "$vsd/kit-sections.md" "$out/prepare-credit-kit/ws/repo/CLAUDE.md"'
 fresh; vs VS_TASKS_DIR="$hard" -- --prepare retry plain
 t "prepare: the plain side gets no kit sections at all" '[ "$rc" = 0 ] && ! grep -q "Definition of done" "$out/prepare-retry-plain/ws/repo/CLAUDE.md"'
-vbreak outside "sed -i.bak 's/No review after every step./Review after every step./' kit-sections.md && rm kit-sections.md.bak"
+vbreak outside "sed -i.bak 's/do each item yourself/do every item yourself/' kit-sections.md && rm kit-sections.md.bak"
 t "validate: a kit-sections.md of a task that differs from the shared one outside its list fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*kit-sections.md differs from the shared one only in the list" "$vres"'
 vbreak nopage "sed -i.bak 's|docs/backoff.md|docs/no-such-page.md|' kit-sections.md && rm kit-sections.md.bak"
 t "validate: a kit-sections.md of a task that names a page its repo does not have fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*names only files of its repo.*no-such-page" "$vres"'

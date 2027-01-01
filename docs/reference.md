@@ -387,19 +387,19 @@ With `CC_STATUS_USAGE` set to `limits` or `off` the status line does not run ccu
 
 ## The review check
 
-[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? **The kit's instructions do not call it yet.** You can run it yourself, inside a git repo:
+[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? The [`CLAUDE.md` template](../template/CLAUDE.md) has Claude run it before it reports work finished, and start a `reviewer` on `review: yes`, when you or a run handoff ask for a review, and after a fix for a finding that blocked or a new head after a red CI. On `review: no` the report says which work was not reviewed, with the reason. When nothing changed since `<base>`, the script is not run. A repo that was set up earlier keeps its own `CLAUDE.md`, so copy the sentences from the definition of done of the template. You can also run the script yourself, inside a git repo:
 
 ```bash
 bash ~/.claude/lib/review-needed.sh <base>
 ```
 
-`<base>` is the commit the unreviewed work started from, or the commit of the last review. The script compares it with the working tree: committed, staged and unstaged changes, plus untracked files that git does not ignore (all their lines count as added).
+`<base>` is the commit the unreviewed work started from, or the commit the last review saw. The script compares it with the working tree: committed, staged and unstaged changes, plus untracked files that git does not ignore (all their lines count as added).
 
-**What counts.** Added plus deleted lines of code and tests. Markdown files (`*.md`), the `docs/` folder at the root of the repo and files whose name starts with `CHANGELOG` do not count. A binary file counts 0 lines. A renamed file counts as one deleted and one added.
+**What counts.** Added plus deleted lines of code and tests, which means every text file outside these three exclusions: Markdown files (`*.md`), the `docs/` folder at the root of the repo and files whose name starts with `CHANGELOG`. A binary file counts 0 lines. A renamed file counts as one deleted and one added.
 
 **The threshold.** More than 200 counted lines means yes. Set `REVIEW_LINES` to another positive whole number to change it.
 
-**Risk paths.** `.claude/review-paths` at the root of the repo holds one shell pattern per line, matched against the path of each changed file from the root. A match means yes at any size, also for a file that is not counted, a deleted one and the old path of a renamed one. `*` also matches `/`, and a folder needs the `/` at the end (`src/auth/`) to match everything under it. Blank lines and lines that start with `#` are skipped. A comment after a pattern on the same line is not supported: it becomes part of the pattern. Without the file, or with an empty one, only the size decides. A change to the list itself (added, edited, renamed or deleted) always means yes, whatever the list says, so a change cannot take its own path off it. The same holds for a `.gitattributes` in any folder, because it can make git take a text file for binary, which counts 0 lines. The list must be a regular file that git tracks: a change to an ignored list, or to the target of a symlinked one, is not seen. A tracked list that is not checked out (a sparse checkout without `.claude/`) answers that it could not measure.
+**Risk paths.** `.claude/review-paths` at the root of the repo holds one shell pattern per line, matched against the path of each changed file from the root. A match means yes at any size, also for a file that is not counted, a deleted one and the old path of a renamed one. These are shell patterns, not gitignore rules: `*` also matches `/`, `**/x` does not match `x` at the root of the repo, and a folder needs the `/` at the end (`src/auth/`) to match everything under it. Blank lines and lines that start with `#` are skipped. A comment after a pattern on the same line is not supported: it becomes part of the pattern. Without the file, or with an empty one, only the size decides. A change to the list itself (added, edited, renamed or deleted) always means yes, whatever the list says, so a change cannot take its own path off it. The same holds for a `.gitattributes` in any folder, because it can make git take a text file for binary, which counts 0 lines. The list must be a regular file that git tracks: a change to an ignored list, or to the target of a symlinked one, is not seen. A tracked list that is not checked out (a sparse checkout without `.claude/`) answers that it could not measure.
 
 ```text
 # .claude/review-paths

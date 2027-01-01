@@ -9,7 +9,7 @@ Back to the [README](../README.md). Next: [cost and context](cost-and-context.md
 The **coordinator** in the figure is your main session, the one you type into.
 
 <p align="center">
-  <img src="assets/daily-flow.svg" width="740" alt="You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and updates the progress log.">
+  <img src="assets/daily-flow.svg" width="740" alt="You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, asks for one review at the end by one to three personas if the change is large or touches a risk path, fixes any findings, pushes and opens the PR, and updates the progress log.">
 </p>
 
 ## The coordinator
@@ -35,7 +35,18 @@ For something new and non-trivial, ask a planner persona first: "Act as ~/.claud
 
 ## One review at the end
 
-When the change is finished, ask for one review:
+Before Claude reports work finished, it runs [the review check](reference.md#the-review-check) on everything in this session that no review has seen yet, across prompts, tickets and items. It starts a `reviewer` when more than 200 lines of code and tests were added or deleted, when a path listed in `.claude/review-paths` changed (or that list itself, or a `.gitattributes`), or when the check cannot measure. Otherwise no review runs, and the report says which work was not reviewed and why. When nothing changed since the last review, it does not run the check. Claude commits the work before a review. If you told it not to commit, it runs the check again only after new work. In a run with the [run kit](run-kit.md) every PR is still reviewed.
+
+To list risk paths, put one shell pattern per line in `.claude/review-paths` at the root of the repo, a folder with a `/` at the end:
+
+```text
+# changes here are reviewed at any size
+src/auth/
+migrations/
+*.sql
+```
+
+For a review of a smaller change, ask for one:
 
 > Review this change with the reviewer agent.
 
@@ -48,7 +59,7 @@ Name personas to review as them: "as meticulous-qa and security-reviewer".
 - **What it runs.** For a change in behaviour it runs the code in a scratch copy from the first round: the tests, odd inputs, and taking conditions out one at a time to see whether a test fails. A docs-only change is read only. It also runs nothing from a PR that comes from a fork, unless you say in so many words to run the fork's code, and it reviews a repo that needs dependencies read only, unless you name the author as trusted or give it a setup command. Its report says when it did not run something.
 - **A fix of a fault.** It also checks what the fault had already damaged (stored records, queued or set-aside work, sent output) and the places that share the faulty code or pattern. Damaged data that is neither repaired nor reported is `fix needed`.
 - **How it marks the verdict.** Each persona gets `pass` or `fix needed`, and `executed` or `read only`. It reads each persona file whole before that persona's verdict and names the file in the verdict. A persona named by name only is looked up in `docs/personas/*/<name>.md` as the base has it, and when the repo has none, in `~/.claude/personas/*/<name>.md`. `new-project.sh --personas` copies the files into the repo, for a team that edits and shares them. If you tell it not to run things (the machine is busy, say), it says so at the top of the verdict, and you should ask for a run in a later round before you merge.
-- **What to do on fix needed.** Fix it and start a **new** reviewer. One that already said "fix needed" looks for its own earlier points and misses the rest. After three rounds on one PR, stop and look at it yourself: nothing else ends the loop.
+- **What to do on fix needed.** Fix it and start a **new** reviewer. One that already said "fix needed" looks for its own earlier points and misses the rest. After a fix for a finding that blocked, Claude starts a new reviewer and tells it the finding, whatever the check says. A red CI on a reviewed change means a new head and a new reviewer. There is no cap on rounds. After three review rounds on one change, Claude tells you the count and keeps fixing and reviewing until the review passes, so look at it yourself when you see that. In a run with the run kit, it stops and asks you instead.
 - For a change where a mistake is expensive (money, security, deleting data, a migration you cannot undo), ask for `expert-reviewer`. It runs on the strongest model your account has (Fable, or Opus without it) and costs more, so Claude tells you a rough size (small, medium or large: how many files, and how many times the tests run) and the cost first.
 
 A verdict looks like this:
