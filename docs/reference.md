@@ -387,13 +387,13 @@ With `CC_STATUS_USAGE` set to `limits` or `off` the status line does not run ccu
 
 ## The review check
 
-[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? The [`CLAUDE.md` template](../template/CLAUDE.md) has Claude run it before it reports work finished, and start a `reviewer` only on `review: yes`, or when you or a run handoff ask for a review. On `review: no` the report says that the change was not reviewed, with the reason. A repo that was set up earlier keeps its own `CLAUDE.md`, so copy the sentences from the definition of done of the template. You can also run the script yourself, inside a git repo:
+[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? The [`CLAUDE.md` template](../template/CLAUDE.md) has Claude run it before it reports work finished, and start a `reviewer` on `review: yes`, when you or a run handoff ask for a review, and after a fix for a finding that blocked or a new head after a red CI. On `review: no` the report says that the change was not reviewed, with the reason. A repo that was set up earlier keeps its own `CLAUDE.md`, so copy the sentences from the definition of done of the template. You can also run the script yourself, inside a git repo:
 
 ```bash
 bash ~/.claude/lib/review-needed.sh <base>
 ```
 
-`<base>` is the commit the unreviewed work started from, or the commit of the last review. The script compares it with the working tree: committed, staged and unstaged changes, plus untracked files that git does not ignore (all their lines count as added).
+`<base>` is the commit the unreviewed work started from, or the commit the last review saw. The script compares it with the working tree: committed, staged and unstaged changes, plus untracked files that git does not ignore (all their lines count as added).
 
 **What counts.** Added plus deleted lines of code and tests, which means every text file outside these three exclusions: Markdown files (`*.md`), the `docs/` folder at the root of the repo and files whose name starts with `CHANGELOG`. A binary file counts 0 lines. A renamed file counts as one deleted and one added.
 
