@@ -579,7 +579,7 @@ def fig_daily_flow():
         y += 34 + g
     t = {"A": "You describe the task", "B": "Coordinator plans and decides",
          "D": "scout or analyst reads and returns conclusions", "E": "Coordinator looks it up itself",
-         "F": "Coordinator builds with tests first", "G": "One review at the end, one to three personas",
+         "F": "Coordinator builds with tests first", "G": "Review at the end if large or a risk path",
          "H": "Fix, push, open the PR", "I": "Decisions and open work noted"}
     kinds = {"A": "human", "G": "review"}
     dcx, ecx = 28 + bw(t["D"]) / 2, w - 28 - bw(t["E"]) / 2
@@ -605,7 +605,7 @@ def fig_daily_flow():
         h, "A normal working day with the kit",
         "You describe the task. The coordinator plans and decides. If there is a lot to read, scout or analyst reads and returns "
         "conclusions. If not, the coordinator looks it up itself. Either way the coordinator then builds with tests first, "
-        "asks for one review at the end by one to three personas, fixes, pushes and opens the PR, and notes decisions and open work in the progress log.",
+        "asks for one review at the end by one to three personas if the change is large or touches a risk path, fixes any findings, pushes and opens the PR, and notes decisions and open work in the progress log.",
         "\n".join(b) + "\n", w)
 
 

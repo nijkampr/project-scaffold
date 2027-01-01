@@ -387,7 +387,7 @@ With `CC_STATUS_USAGE` set to `limits` or `off` the status line does not run ccu
 
 ## The review check
 
-[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? The [`CLAUDE.md` template](../template/CLAUDE.md) has Claude run it before it reports work finished, and start a `reviewer` on `review: yes`, when you or a run handoff ask for a review, and after a fix for a finding that blocked or a new head after a red CI. On `review: no` the report says that the change was not reviewed, with the reason. A repo that was set up earlier keeps its own `CLAUDE.md`, so copy the sentences from the definition of done of the template. You can also run the script yourself, inside a git repo:
+[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? The [`CLAUDE.md` template](../template/CLAUDE.md) has Claude run it before it reports work finished, and start a `reviewer` on `review: yes`, when you or a run handoff ask for a review, and after a fix for a finding that blocked or a new head after a red CI. On `review: no` the report says which work was not reviewed, with the reason. When nothing changed since `<base>`, the script is not run. A repo that was set up earlier keeps its own `CLAUDE.md`, so copy the sentences from the definition of done of the template. You can also run the script yourself, inside a git repo:
 
 ```bash
 bash ~/.claude/lib/review-needed.sh <base>

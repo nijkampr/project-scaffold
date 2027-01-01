@@ -1035,7 +1035,7 @@ fresh; vs VS_TASKS_DIR="$hard" -- --prepare credit kit
 t "prepare: a task without one gets the shared kit-sections.md" '[ "$rc" = 0 ] && tail_is "$vsd/kit-sections.md" "$out/prepare-credit-kit/ws/repo/CLAUDE.md"'
 fresh; vs VS_TASKS_DIR="$hard" -- --prepare retry plain
 t "prepare: the plain side gets no kit sections at all" '[ "$rc" = 0 ] && ! grep -q "Definition of done" "$out/prepare-retry-plain/ws/repo/CLAUDE.md"'
-vbreak outside "sed -i.bak 's/No review after every step./Review after every step./' kit-sections.md && rm kit-sections.md.bak"
+vbreak outside "sed -i.bak 's/do each item yourself/do every item yourself/' kit-sections.md && rm kit-sections.md.bak"
 t "validate: a kit-sections.md of a task that differs from the shared one outside its list fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*kit-sections.md differs from the shared one only in the list" "$vres"'
 vbreak nopage "sed -i.bak 's|docs/backoff.md|docs/no-such-page.md|' kit-sections.md && rm kit-sections.md.bak"
 t "validate: a kit-sections.md of a task that names a page its repo does not have fails" '[ "$vrc" = 1 ] && grep -q "^FAIL.*names only files of its repo.*no-such-page" "$vres"'
