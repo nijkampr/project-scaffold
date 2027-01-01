@@ -74,7 +74,7 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 ## How you work with it
 
-**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. When the change is finished, ask for one review:
+**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. Before Claude reports work finished, it starts a `reviewer` itself when the change that no review has seen is over 200 lines of code and tests or touches a path you listed. For a smaller change, ask for one review:
 
 > Review this change with the reviewer agent.
 

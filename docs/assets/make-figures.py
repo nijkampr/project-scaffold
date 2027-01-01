@@ -1001,7 +1001,7 @@ def fig_statusline_notes(L):
 BADGE = {"default": "human", "--docs": "helper", "--personas": "old", "--run": "review", "--golden": "wait", "all": "n"}
 HOME_ORDER = ["agents", "personas", "skills", "hooks", "output-styles", "lib", "statusline-command.sh", "settings.json", "settings.scaffold.json", "scaffold-version", "scaffold-manifest", "backups"]
 HOME_NOTES = {"agents": "helpers Claude starts", "personas": "reviewer and planner roles", "skills": "typed as /handoff and /pickup", "hooks": "run by Claude Code", "output-styles": "installed, off until you pick it",
-              "lib": "feeds the status line", "statusline-command.sh": "the status line", "scaffold-version": "which kit this came from",
+              "lib": "status line, review check", "statusline-command.sh": "the status line", "scaffold-version": "which kit this came from",
               "scaffold-manifest": "what the kit put here"}
 HOME_LATER = {"settings.scaffold.json": "if you had a settings.json", "backups": "after install.sh --update"}
 
@@ -1155,7 +1155,7 @@ def fig_tree(C):
     body += text(PAD, py2 + 86, "Faded lines appear later, when the situation calls for them.", "lbl", size=12)
     return diagram(
         h, "What install.sh and new-project.sh put where",
-        "Two panels. Once per machine, install.sh puts six agents, the review personas, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, settings.json, a "
+        "Two panels. Once per machine, install.sh puts six agents, the review personas, two skills, three hooks, one output style that is installed but not switched on, the status line and its cost script, the review check script, settings.json, a "
         "scaffold-version note and a scaffold-manifest list under ~/.claude. Later, backups appear after an update, and settings.scaffold.json when you already had settings. "
         "Per repo, new-project.sh puts CLAUDE.md and a progress log in the repo with no flag. The flag --docs adds the ADR folder, the brief template "
         "and the ADR check, --personas adds a copy of the review personas, and --run adds the handoff template, builder rules, the two CI scripts, gate.conf and the PR text check "

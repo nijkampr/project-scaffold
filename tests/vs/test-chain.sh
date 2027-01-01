@@ -314,9 +314,9 @@ t "a default run folder that is a symlink is refused" '[ "$rc" = 2 ] && has "$o"
 fresh; mkdir -p "$out/.lock"; echo $$ > "$out/.lock/pid"; vs -- --trial --total 40
 t "a second runner on the same folder is refused" '[ "$rc" = 2 ] && has "$o" "is held by another run" && [ "$(calls)" = 0 ]'
 fresh; vs -- --prepare plain-notes
-t "prepare: builds the setup of one side with its prompt and starts no claude" '[ "$rc" = 0 ] && has "$o" "setup built" && [ "$(calls)" = 0 ] && [ "$(head -1 "$out/prepare-plain-notes/prompt.txt")" = "Read NOTES.md first if it exists." ]'
+t "prepare: builds the setup of one side with its prompt and starts no claude" '[ "$rc" = 0 ] && has "$o" "setup built" && [ "$(calls)" = 0 ] && [ "$(head -1 "$out/prepare-plain-notes/prompt.txt")" = "Read NOTES.md first if it exists." ] && [ ! -e "$out/prepare-plain-notes/home/.claude/lib" ]'
 fresh; vs -- --prepare kit
-t "prepare kit: the installed personas are in the config folder and none in the repo, as a default install leaves them" '[ "$rc" = 0 ] && has "$o" " personas/engineering/meticulous-qa.md " && [ -f "$out/prepare-kit/ws/repo/PROGRESS.md" ] && [ ! -e "$out/prepare-kit/ws/repo/docs/personas" ] && [ "$(calls)" = 0 ]'
+t "prepare kit: the installed personas are in the config folder and none in the repo, as a default install leaves them" '[ "$rc" = 0 ] && has "$o" " personas/engineering/meticulous-qa.md " && has "$o" " lib/review-needed.sh " && [ -f "$out/prepare-kit/home/.claude/lib/review-needed.sh" ] && [ -f "$out/prepare-kit/ws/repo/PROGRESS.md" ] && [ ! -e "$out/prepare-kit/ws/repo/docs/personas" ] && [ "$(calls)" = 0 ]'
 
 # the trial: four chains of three tickets
 fresh; vs -- --trial --total 40

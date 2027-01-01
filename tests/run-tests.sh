@@ -3921,7 +3921,25 @@ upx "run handoff: two flat review lines, parallel by default, with the tradeoff 
 upx "template progress log: only what git, the code and the tracker cannot give, appended and searched, no status" 'each -F "Write only what a fresh session cannot get from git, the code or the tracker: a question for the owner, a decision and why, work left open. Append one or two lines each. No status per step or per item. Do not read the whole file back: search for the entry you need." "$root/template/PROGRESS.md"'
 upx "template progress log: no per-step sentence and no status table" '! grep -qiE "after every step|state table" "$root/template/PROGRESS.md" && ! grep -q "^|" "$root/template/PROGRESS.md"'
 upx "log rule: the skills, the run kit and the pages ask for no status table" '! grep -rniE "state table|after every step \(started" "$root/kit/skills" "$root/template-run" "$root/docs/daily-use.md" "$root/docs/reference.md" "$root/docs/run-kit.md" "$root/docs/glossary.md" | grep -v "older" | grep -q .'
-upx "template CLAUDE.md: several items without a pull request each are done by the session, with no reviewer per item and one on the whole diff if the work is worth a review" 'grep -qF "When you work through several items without a pull request for each, do each item yourself. Do not start a reviewer per item; using \`scout\` or \`analyst\` for a lookup stays fine. Before you report such work finished, if it is worth a review at all, start one \`reviewer\` on the whole diff since the work started, naming the commit it started from and each item'\''s requirement." "$root/template/CLAUDE.md" && ! grep -qF "no helper agent per item" "$root/template/CLAUDE.md"'
+# When a review starts: by the script, not by judgment. The sentences, and every copy of them in the measured kit sides.
+rvw() { grep -qF -- "$1" "$root/template/CLAUDE.md"; }
+upx "template CLAUDE.md: the script decides before work is reported finished, from the last review or the start of the work" 'rvw "Before you report work finished, run \`bash ~/.claude/lib/review-needed.sh BASE\`: \`BASE\` is the commit of this session'\''s last review, or else the one the work started from, so it counts all unreviewed work across prompts, tickets and items."'
+upx "template CLAUDE.md: on yes one reviewer on the whole diff since the base, with each requirement and the personas" 'rvw "On \`review: yes\`, start one \`reviewer\` on the whole diff since \`BASE\`, naming that commit and each item'\''s requirement, and if \`docs/personas/\` exists (\`new-project.sh --personas\`), with the personas there that the change touches."'
+upx "template CLAUDE.md: on no there is no reviewer, and the report says so with the reason" 'rvw "On \`review: no\`, start no reviewer, and say in your report that the change was not reviewed, with the script'\''s reason."'
+upx "template CLAUDE.md: without the script the same rule by hand" 'rvw "Without the script, decide by hand: review when the unreviewed change is over 200 added plus deleted lines outside docs and the changelog, or touches a path listed in \`.claude/review-paths\`."'
+up_case "template CLAUDE.md: a review that is asked for happens whatever the script says" rvw "When the user or a run handoff asks for a review, do one whatever the script says."
+upx "template CLAUDE.md: several items without a pull request each are done by the session, with no reviewer per item" 'rvw "No review after every step. When you work through several items without a pull request for each, do each item yourself. Do not start a reviewer per item; using \`scout\` or \`analyst\` for a lookup stays fine." && ! rvw "no helper agent per item"'
+upx "template CLAUDE.md: a new round only after a blocking finding, and three rounds are reported, not a stop" 'rvw "Start another review round only after a fix for a finding that blocked. After three review rounds on one change, tell the owner the count in your report and go on." && ! rvw "stop and ask the owner"'
+upx "template CLAUDE.md: no review by judgment is left" '! rvw "worth a review" && ! rvw "Review once"'
+# The two runs of sentences that every measured kit side holds word for word (the pushed-change sentence is not in every copy).
+rv_one=$(awk '{ a = index($0, "Before you report work finished"); e = "using `scout` or `analyst` for a lookup stays fine."; b = index($0, e); if (a && b) print substr($0, a, b + length(e) - a) }' "$root/template/CLAUDE.md")
+rv_two=$(awk '{ a = index($0, "Start another review round"); e = "and go on."; b = index($0, e); if (a && b) print substr($0, a, b + length(e) - a) }' "$root/template/CLAUDE.md")
+rv_bad=""; rv_n=0
+for rv_f in "$root"/tests/vs/kit-sections.md "$root"/tests/vs/*/kit-sections.md "$root"/tests/vs/long/fake/task/kit-sections.md "$root"/tests/vs/tasks-*/*/kit-sections.md; do
+  rv_n=$((rv_n + 1))
+  grep -qF -- "$rv_one" "$rv_f" && grep -qF -- "$rv_two" "$rv_f" && ! grep -qF "worth a review" "$rv_f" || rv_bad="$rv_bad ${rv_f#"$root/"}"
+done
+upx "kit sections: every measured copy holds the template's review sentences (differs:$rv_bad)" '[ -n "$rv_one" ] && [ -n "$rv_two" ] && [ "$rv_n" -ge 11 ] && [ -z "$rv_bad" ]'
 upx "reviewer: with no base to read, the installed persona is used, never the checkout's" 'grep -qF "When the base cannot be read, use the installed file, never the checkout'\''s \`docs/personas/\`, and say so." "$root/kit/agents/reviewer.md"'
 upx "review starts in parallel with CI in template/CLAUDE.md and the run handoff" 'grep -qF "A review of a pushed change starts at once, in parallel with CI where the repo has CI (a run handoff may say otherwise)" "$root/template/CLAUDE.md" && grep -qF "The reviewer starts without waiting for CI" "$root/template-run/.claude/handoff.md" && grep -qx -- "- Review starts: in parallel with CI" "$root/template-run/.claude/handoff.md" && ! grep -qF "<in parallel with CI" "$root/template-run/.claude/handoff.md"'
 up_case "template CLAUDE.md: the merge waits for the review, and for green CI only where there is CI" grep -qF "the merge then waits for the review and, where there is CI, for green CI, and a red CI means a new head and a fresh reviewer" "$root/template/CLAUDE.md"
@@ -4213,7 +4231,8 @@ upx "run handoff and run-kit: the coordinator cannot read /usage, and the cost c
 upx "budget: no file says the coordinator reads spend from /cost, and no file says park at" '! grep -rniE "reads spend from|park at|point to park" "$root/template" "$root/template-run" "$root/docs" "$root/README.md" && ! grep -rF "/cost" "$root/template" "$root/template-run" "$root/docs/run-kit.md"'
 
 # Roles, rounds and the review in a run (M4, M9, M12).
-upx "run handoff, CLAUDE.md and daily use: three review rounds on one PR end with a question to the owner" 'each -F "After three review rounds on one PR" "$trc/handoff.md" "$tcl" && grep -qF "After three rounds on one PR, stop" "$root/docs/daily-use.md"'
+upx "run handoff: three review rounds on one PR end with a question to the owner" 'each -F "After three review rounds on one PR" "$trc/handoff.md"'
+upx "daily use: three review rounds are reported and do not stop the work" 'grep -qF "After three review rounds on one change, Claude tells you the count in its report and goes on" "$root/docs/daily-use.md"'
 upx "run handoff: the coordinator removes worktrees and branches after a merge, and every PR in a run is reviewed" 'each -F "removes each builder'\''s worktree and local branch after the merge" "$trc/handoff.md" && each -F "in a run every PR is reviewed" "$trc/handoff.md" && each -F "In a run every PR is reviewed" "$root/docs/run-kit.md"'
 upx "gate claims: no file says the gate checked that a review passed" '! grep -rF "the review passed on the same SHA, checked by" "$root/docs" "$trc" "$root/README.md" && each -F "checks CI and the head SHA" "$trc/handoff.md" && each -F "the gate does not know" "$root/docs/run-kit.md"'
 
@@ -6972,6 +6991,7 @@ rn_case "a binary file is 0 lines"                     0 "$(rn_no 0)"     'print
 rn_case "an empty untracked file is 0 lines"           0 "$(rn_no 0)"     ': > src/empty'
 rn_case "a file name with a space, tracked and untracked" 0 "$(rn_over 202)" 'rn_n 101 > "src/a b.sh"; rn_commit; rn_n 101 > "src/c d.sh"'
 rn_case "an untracked file named - is counted, and so are the ones after it" 0 "$(rn_over 202)" 'rn_n 101 > ./-; rn_n 101 > src/z.sh'
+rn_case "an untracked binary file does not stop the count of the ones after it" 0 "$(rn_over 300)" 'printf "a\000b" > src/0.bin; rn_n 300 > src/z.sh'
 rn_case "a symlink that leads nowhere is counted as 1 line" 0 "$(rn_no 1)" 'ln -s nowhere src/link'
 rn_case "a renamed file counts as deleted and added"   0 "$(rn_over 600)" 'rn_g mv src/old.sh src/new.sh; rn_commit'
 rn_case "git settings of the repo do not hide a change" 0 "$(rn_over 201)" 'rn_g config diff.relative true; rn_g config status.showUntrackedFiles no; rn_n 201 > src/a.sh; rn_g add src/a.sh'

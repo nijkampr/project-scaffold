@@ -467,9 +467,9 @@ t "report: invalid runs are listed apart, and a limit run counts as wrong" 'has 
 
 # --- prepare: the setup, without a claude call
 fresh; vs -- --prepare discount kit
-t "prepare: builds the kit setup and prints the config files, the environment names and the command, calls no claude" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && has "$o" "agents/scout.md" && has "$o" "command: claude -p --model opus --effort medium" && has "$o" "HOME=$out/prepare-discount-kit/home" && has "$o" "CLAUDE_CONFIG_DIR="'
+t "prepare: builds the kit setup and prints the config files, the environment names and the command, calls no claude" '[ "$rc" = 0 ] && [ "$(calls)" = 0 ] && has "$o" "agents/scout.md" && has "$o" " lib/review-needed.sh " && [ -f "$out/prepare-discount-kit/home/.claude/lib/review-needed.sh" ] && has "$o" "command: claude -p --model opus --effort medium" && has "$o" "HOME=$out/prepare-discount-kit/home" && has "$o" "CLAUDE_CONFIG_DIR="'
 fresh; vs -- --prepare discount plain
-t "prepare: the plain setup has an empty config folder" 'has "$o" "config folder holds: " && not "$o" "scout.md"'
+t "prepare: the plain setup has an empty config folder" 'has "$o" "config folder holds: " && not "$o" "scout.md" && not "$o" "review-needed.sh" && [ ! -e "$out/prepare-discount-plain/home/.claude/lib" ]'
 fresh; vs -- --prepare discount robot
 t "prepare: a side that is neither plain nor kit is a usage error" '[ "$rc" = 2 ]'
 
