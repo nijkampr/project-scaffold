@@ -399,11 +399,10 @@ bash ~/.claude/lib/review-needed.sh <base>
 
 **The threshold.** More than 200 counted lines means yes. Set `REVIEW_LINES` to another positive whole number to change it.
 
-**Risk paths.** `.claude/review-paths` at the root of the repo holds one shell pattern per line, matched against the path of each changed file from the root. A match means yes at any size, also for a file that is not counted, a deleted one and the old path of a renamed one. `*` also matches `/`, and a pattern that ends in `/` matches everything under that folder. Blank lines and lines that start with `#` are skipped. Without the file, or with an empty one, only the size decides. The script reads the file as it is in the working tree, so a change that removes a line from it is checked against the shorter list. To have changes to the list itself reviewed, list `.claude/review-paths` in it.
+**Risk paths.** `.claude/review-paths` at the root of the repo holds one shell pattern per line, matched against the path of each changed file from the root. A match means yes at any size, also for a file that is not counted, a deleted one and the old path of a renamed one. `*` also matches `/`, and a pattern that ends in `/` matches everything under that folder. Blank lines and lines that start with `#` are skipped. Without the file, or with an empty one, only the size decides. A change to the list itself (added, edited, renamed or deleted) always means yes, whatever the list says, so a change cannot take its own path off it. Keep the file tracked: git does not report changes to an ignored file.
 
 ```text
 # .claude/review-paths
-.claude/review-paths
 .github/workflows/
 src/auth/*
 ```

@@ -16,6 +16,7 @@
 # REVIEW_LINES        yes when more lines than this are counted (default 200)
 # .claude/review-paths  at the root of the repo: one shell glob per line. A changed file that matches one means yes at any size.
 #                     "*" also matches "/". A pattern that ends in "/" matches everything under that folder.
+#                     A change to the list itself always means yes.
 
 # Under sh the loops below would read nothing and the answer would be a wrong "no".
 if [ -z "${BASH_VERSION:-}" ]; then echo "review: yes (could not measure: run it with bash)"; exit 2; fi
@@ -66,6 +67,8 @@ risk=""
 # seen <path> <lines>: one changed file
 seen() {
   local i=0
+  # the list itself, whatever it says: a change could otherwise take its own path off it
+  [ -n "$risk" ] || [ "$1" != "$list" ] || risk=$1
   while [ -z "$risk" ] && [ "$i" -lt "${#patterns[@]}" ]; do
     # unquoted on purpose: the line of the list is a glob
     case "$1" in ${patterns[$i]}) risk=$1 ;; esac

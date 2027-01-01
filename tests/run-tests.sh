@@ -6984,7 +6984,7 @@ rn_list='printf "%s\n" "# comment" "" "  " "src/*.key" "infra/" "docs/security.m
 rn_risk_case() {
   local d=$1 p=$2 o rc
   rn_new; (cd "$rnd" && mkdir -p infra/deep "with space" && echo k > src/gone.key && echo m > infra/moved.tf && eval "$rn_list" && eval "$3") > /dev/null 2>&1
-  o=$(cd "$rnd" && lim 60 bash "$rns" "$(git -C "$rnd" log --format=%H -n 1 -- .claude/review-paths)" 2>"$tmp/rn.err"); rc=$?
+  o=$(cd "$rnd" && lim 60 bash "$rns" "$(git -C "$rnd" log --format=%H --diff-filter=A -- .claude/review-paths)" 2>"$tmp/rn.err"); rc=$?
   upx "review-needed: $d" '[ "$rc" = 0 ] && [ "$o" = "$p" ]'
   [ "$rc" = 0 ] && [ "$o" = "$p" ] || echo "      exit $rc, output: $o $(cat "$tmp/rn.err")"
 }
@@ -6998,8 +6998,16 @@ rn_risk_case "a risk path with spaces"                      "$(rn_risk "with spa
 rn_risk_case "a change of the file mode alone takes part"   "$(rn_risk src/gone.key)"     'chmod +x src/gone.key; rn_g config core.fileMode true'
 rn_risk_case "a risk path wins over the line count"         "$(rn_risk src/a.key)"        'rn_n 500 > src/a.key'
 rn_risk_case "comments, blank lines and other paths match nothing" "$(rn_no 2)"           'echo x > src/other.sh; echo y > "# comment"'
-rn_case "a list without a last newline and with CRLF still matches" 0 "$(rn_risk src/a.key)" 'printf "# c\r\nsrc/*.pem\r\n/src/*.key" > .claude/review-paths; echo x > src/a.key'
-rn_case "a newline in a file name does not break the one line" 0 "$(rn_risk 'src/a?b.key')" 'echo "src/*.key" > .claude/review-paths; rn_nl=$(printf "a\nb"); echo x > "src/$rn_nl.key"'
+rn_case "a list without a last newline and with CRLF still matches" 0 "$(rn_risk src/a.key)" 'printf "# c\r\nsrc/*.pem\r\n/src/*.key" > .claude/review-paths; rn_commit; echo x > src/a.key' HEAD
+rn_case "a newline in a file name does not break the one line" 0 "$(rn_risk 'src/a?b.key')" 'echo "src/*.key" > .claude/review-paths; rn_commit; rn_nl=$(printf "a\nb"); echo x > "src/$rn_nl.key"' HEAD
+# A change to the list itself is a risk whatever it says, so a change cannot take its own path off it.
+rn_risk_case "the list edited: a removed line does not let the change through" "$(rn_risk .claude/review-paths)" 'grep -v key .claude/review-paths > t; mv t .claude/review-paths; echo x > src/a.key'
+rn_risk_case "the list edited, staged and committed"        "$(rn_risk .claude/review-paths)" 'echo "# more" >> .claude/review-paths; rn_commit'
+rn_risk_case "the list deleted"                             "$(rn_risk .claude/review-paths)" 'rm .claude/review-paths'
+rn_risk_case "the list renamed away"                        "$(rn_risk .claude/review-paths)" 'rn_g mv .claude/review-paths .claude/old-paths'
+rn_case "a new list that is not tracked yet"           0 "$(rn_risk .claude/review-paths)" 'echo "nothing/*" > .claude/review-paths'
+rn_case "a new empty list is a change to it too"       0 "$(rn_risk .claude/review-paths)" ': > .claude/review-paths'
+rn_case "a file of that name in another folder is not the list" 0 "$(rn_no 1)" 'mkdir -p src/.claude; echo x > src/.claude/review-paths'
 rn_case "no list: size only"                           0 "$(rn_no 1)"     'echo x > src/a.key'
 rn_case "an empty list: size only"                     0 "$(rn_no 1)"     ': > .claude/review-paths; rn_commit; echo x > src/a.key' HEAD
 
