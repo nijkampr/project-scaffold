@@ -7031,6 +7031,31 @@ rn_case "an untracked repository of its own cannot be counted" 2 "$(rn_bad 'cann
 rn_case "a diff that git cannot make"    2 "$(rn_bad 'git diff failed')" 'echo x >> src/old.sh; b=$(rn_g rev-parse HEAD:src/old.sh); rm -f ".git/objects/${b%"${b#??}"}/${b#??}"'
 if [ "$(id -u)" = 0 ]; then skipn "review-needed: unreadable untracked file: root reads everything"
 else rn_case "an untracked file that cannot be read" 2 "$(rn_bad 'cannot count the untracked path src/secret')" 'echo x > src/secret; chmod 000 src/secret'; fi
+# git only warns, and exits 0, when it cannot read a folder: without a look at that, its files would be missing and the answer "no".
+if [ "$(id -u)" = 0 ]; then skipn "review-needed: unreadable untracked folder: root reads everything"
+else
+  rn_new; mkdir "$rnd/src/locked"; rn_n 500 > "$rnd/src/locked/a.sh"; chmod 000 "$rnd/src/locked"
+  o=$(cd "$rnd" && lim 60 bash "$rns" "$rn_base" 2>/dev/null); rc=$?; chmod 755 "$rnd/src/locked"
+  upx "review-needed: an untracked folder that cannot be read: yes and exit 2" '[ "$rc" = 2 ] && [[ "$o" == "review: yes (could not measure: git warned: "*"could not open directory"*"src/locked"* ]]'
+fi
+rn_case "the line ending warning of git is no reason to give up" 0 "$(rn_no 2)" 'rn_g config core.autocrlf true; echo x >> src/old.sh; echo y > src/new.sh'
+
+# .gitattributes can turn text into binary, which counts 0 lines.
+rn_case "a new .gitattributes that hides the lines" 0 "$(rn_risk .gitattributes)" 'echo "*.sh -diff" > .gitattributes; rn_n 500 > src/a.sh'
+rn_case "a .gitattributes in a folder"              0 "$(rn_risk src/.gitattributes)" 'echo "*.sh -diff" > src/.gitattributes; rn_n 500 > src/a.sh; rn_commit'
+rn_case "a deleted .gitattributes"                  0 "$(rn_risk src/.gitattributes)" 'echo "*.sh -diff" > src/.gitattributes; rn_commit; rm src/.gitattributes' HEAD
+rn_case "an edited .gitattributes"                   0 "$(rn_risk src/.gitattributes)" 'echo "# a" > src/.gitattributes; rn_commit; echo "*.sh -diff" >> src/.gitattributes; rn_n 500 > src/a.sh' HEAD
+rn_case "a file that only ends in .gitattributes is an ordinary file" 0 "$(rn_no 1)" 'echo x > src/a.gitattributes'
+
+rn_case "a byte order mark before the first pattern of the list" 0 "$(rn_risk src/a.key)" 'printf "\357\273\277src/*.key\n" > .claude/review-paths; rn_commit; echo x > src/a.key' HEAD
+rn_case "a submodule change counts even when the repo is set to ignore submodules" 0 "$(rn_no 2)" 'git init -q sub; git -C sub -c user.name=t -c user.email=t@t commit -q --allow-empty -m a; rn_commit; git -C sub -c user.name=t -c user.email=t@t commit -q --allow-empty -m b; rn_g config diff.ignoreSubmodules all' HEAD
+
+# A git that fails without a word (killed, say): the exit status is then all there is. The fake fails the one call named in RN_FAIL.
+rn_git="$tmp/rn-git"; mkdir -p "$rn_git"
+printf '#!/bin/sh\ncase " $* " in *" $RN_FAIL "*) [ -z "$RN_OUT" ] || printf "0\\t0\\tx\\n"; exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$rn_git/git"; chmod +x "$rn_git/git"
+PATH="$rn_git:$PATH" RN_FAIL=--no-renames RN_OUT= rn_case "git diff fails silently"   2 "$(rn_bad 'git diff failed')" 'echo x > src/a.sh'
+PATH="$rn_git:$PATH" RN_FAIL=ls-files     RN_OUT= rn_case "git ls-files fails silently" 2 "$(rn_bad 'git ls-files failed')" 'echo x > src/a.sh'
+PATH="$rn_git:$PATH" RN_FAIL=--no-index   RN_OUT=1 rn_case "the count of an untracked file fails after it printed" 2 "$(rn_bad 'cannot count the untracked path src/a.sh')" 'echo x > src/a.sh'
 # Called with sh (dash on Debian and Ubuntu) it may measure or say that it cannot, and it never says no for a large change.
 rn_new; rn_n 300 > "$rnd/src/a.sh"
 o=$(cd "$rnd" && lim 60 sh "$rns" "$rn_base" 2>/dev/null); rc=$?

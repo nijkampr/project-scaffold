@@ -10,13 +10,13 @@
 #   review: yes (risk path: .github/workflows/ci.yml)  exit 0
 #   review: no (87 lines, no risk path)                exit 0
 #   review: yes (could not measure: <reason>)          exit 2
-# It never says no when something failed.
+# It never says no when a command failed or git warned.
 #
 # Counted: added plus deleted lines. Not counted: *.md, docs/ at the root of the repo, CHANGELOG*, binary files.
 # REVIEW_LINES        yes when more lines than this are counted (default 200)
 # .claude/review-paths  at the root of the repo: one shell glob per line. A changed file that matches one means yes at any size.
 #                     "*" also matches "/". A pattern that ends in "/" matches everything under that folder.
-#                     A change to the list itself always means yes.
+#                     A change to the list itself, or to a .gitattributes in any folder, always means yes.
 
 # Under sh the loops below would read nothing and the answer would be a wrong "no".
 if [ -z "${BASH_VERSION:-}" ]; then echo "review: yes (could not measure: run it with bash)"; exit 2; fi
@@ -43,15 +43,22 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/review-needed.XXXXXX" 2>/dev/null) || unknown 
 trap 'rm -rf "$work"' EXIT
 # Into files first: a failure of git is then seen, which it is not at the start of a pipe.
 # --no-renames lists a renamed file as one deleted and one added, so the old path takes part in the risk check.
-git diff --numstat -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=none "$base" -- > "$work/tracked" 2>/dev/null \
+git diff --numstat -z --no-renames --ignore-submodules=none "$base" -- > "$work/tracked" 2>"$work/warnings" \
   || unknown "git diff failed"
-git ls-files -z --others --exclude-standard > "$work/untracked" 2>/dev/null || unknown "git ls-files failed"
+git ls-files -z --others --exclude-standard > "$work/untracked" 2>>"$work/warnings" || unknown "git ls-files failed"
+# git only warns, and exits 0, when it cannot read a folder, and the lists then lack its files. The warning about line
+# endings, which a repo with core.autocrlf gives for any edit, says nothing about what is listed.
+while IFS= read -r w; do
+  case "$w" in *"will be replaced by"*|"The file will have its original line endings"*) ;; *) unknown "git warned: $w" ;; esac
+done < "$work/warnings"
 
 patterns=()
 list=.claude/review-paths
 if [ -e "$list" ] || [ -L "$list" ]; then
   [ -f "$list" ] && [ -r "$list" ] || unknown "cannot read $list"
   while IFS= read -r p || [ -n "$p" ]; do
+    # a byte order mark, which some editors put first, would keep the first pattern from matching
+    p=${p#$'\xef\xbb\xbf'}
     p=${p%$'\r'}
     p=${p#"${p%%[![:space:]]*}"}; p=${p%"${p##*[![:space:]]}"}
     case "$p" in ''|'#'*) continue ;; esac
@@ -67,8 +74,10 @@ risk=""
 # seen <path> <lines>: one changed file
 seen() {
   local i=0
-  # the list itself, whatever it says: a change could otherwise take its own path off it
+  # The list itself, whatever it says: a change could otherwise take its own path off it. And .gitattributes, which can
+  # make git take text for binary, counted as 0 lines.
   [ -n "$risk" ] || [ "$1" != "$list" ] || risk=$1
+  [ -n "$risk" ] || [ "${1##*/}" != .gitattributes ] || risk=$1
   while [ -z "$risk" ] && [ "$i" -lt "${#patterns[@]}" ]; do
     # unquoted on purpose: the line of the list is a glob
     case "$1" in ${patterns[$i]}) risk=$1 ;; esac
@@ -98,7 +107,7 @@ while IFS= read -r -d '' path; do
     # git counts, so that a binary file and a last line without a newline are treated as in the tracked part.
     # --no-index exits 1 when the two differ.
     # "./", because git reads a file named "-" as stdin, which here is the list of files.
-    git diff --no-index --numstat --no-ext-diff --no-textconv -- /dev/null "./$path" > "$work/one" 2>/dev/null </dev/null
+    git diff --no-index --numstat -- /dev/null "./$path" > "$work/one" 2>/dev/null </dev/null
     [ "$?" -le 1 ] || unknown "cannot count the untracked path $path"
     # even an empty file gets a line, so no line means that git failed
     IFS="$tab" read -r n _ < "$work/one" || unknown "cannot count the untracked path $path"
