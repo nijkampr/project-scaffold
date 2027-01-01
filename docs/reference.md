@@ -387,7 +387,7 @@ With `CC_STATUS_USAGE` set to `limits` or `off` the status line does not run ccu
 
 ## The review check
 
-[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? The [`CLAUDE.md` template](../template/CLAUDE.md) has Claude run it before it reports work finished, and start a `reviewer` on `review: yes`, when you or a run handoff ask for a review, and after a fix for a finding that blocked or a new head after a red CI. On `review: no` the report says which work was not reviewed, with the reason. When nothing changed since `<base>`, the script is not run. A repo that was set up earlier keeps its own `CLAUDE.md`, so copy the sentences from the definition of done of the template. You can also run the script yourself, inside a git repo:
+[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? The [`CLAUDE.md` template](../template/CLAUDE.md) has Claude run it before it reports work finished or merges its own pull request, and start a `reviewer` on `review: yes`, when you or a run handoff ask for a review, and after a fix for a finding that blocked or a new head after a red CI. On `review: no` the report says which work was not reviewed, with the reason. When nothing changed since `<base>`, the script is not run. A repo that was set up earlier keeps its own `CLAUDE.md`, so copy the sentences from the definition of done of the template. The [run kit](run-kit.md#which-pull-requests-get-a-review) runs the script once per pull request, from its merge base. You can also run the script yourself, inside a git repo:
 
 ```bash
 bash ~/.claude/lib/review-needed.sh <base>
@@ -451,7 +451,7 @@ Both are settings for `gate.sh` in the run kit, read from the environment or fro
 |---|---|
 | `CI_CHECK` | Name of the one check that decides, for example `all-checks`. Without it every check counts, see [which checks count](run-kit.md#the-ci-scripts-rule-by-rule), and the gate says so in one line on stderr (`ci-green.sh` once per wait). Set but empty is an error (exit 2). |
 | `CI_APPROVAL_ACTORS` | Optional, with `CI_APPROVAL_LABEL`: the GitHub logins (`owner,coordinator`) that may add the label. When set, the newest label event has to come from one of them, or the state is `unknown` (`NOT_APPROVED`). Without it anyone who can label counts. Set but empty, a bad login, or no `CI_APPROVAL_LABEL` is an error (exit 2). What it can and cannot tell: [run kit](run-kit.md#the-ci-scripts-rule-by-rule). |
-| `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
+| `CI_APPROVAL_LABEL` | Name of the label that stands for an approval, for example `approved`. The owner sets it, or the coordinator sets it after the review passed on the current head, or after the review check said no for it, as the project decides. A green PR without that label, or with a label added before the last push, gets the verdict `NOT_APPROVED` (exit 1). `ci-green.sh` ignores it. |
 
 **`.claude/gate.conf`** holds the per-repo defaults, so a forgotten `export` does not leave the gate open. The rules for the file:
 

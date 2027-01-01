@@ -726,7 +726,7 @@ def fig_run_sequence():
     msg("Coordinator", "Reviewer", "Fresh reviewer, diff, personas")
     msg("Reviewer", "Coordinator", "Verdict per persona", True)
     pbot = y[0] - step + 24
-    parts.append(frame(fx1, ptop, fx2, pbot, "par", "default: the reviewer starts while CI runs"))
+    parts.append(frame(fx1, ptop, fx2, pbot, "par", "review check says yes: by default the reviewer starts while CI runs"))
     # opt: only when something is wrong
     otop = pbot + 20
     y[0] = otop + 52
@@ -735,7 +735,7 @@ def fig_run_sequence():
     ny = y[0] - step + 24
     nx, nw = X["Coordinator"] - 15, X["Reviewer"] - X["Coordinator"] + 30
     parts.append(f'<rect x="{nx}" y="{ny}" width="{nw}" height="28" rx="4" fill="#26241C" stroke="#E0B35A"/>'
-                 f'<text x="{nx + nw / 2:g}" y="{ny + 18.5}" text-anchor="middle">CI again, then a new reviewer on the new head</text>')
+                 f'<text x="{nx + nw / 2:g}" y="{ny + 18.5}" text-anchor="middle">CI again, then a new reviewer, or the check again</text>')
     obot = ny + 28 + 12
     parts.append(frame(fx1, otop, fx2, obot, "opt", "CI went red, or a finding blocks"))
     y[0] = obot + 36
@@ -752,9 +752,10 @@ def fig_run_sequence():
         "You tell the coordinator to read the handoff and execute it. The coordinator sends the implementer a ticket, a worktree and "
         "the builder rules. The implementer pushes and opens the PR and returns the PR number and head SHA. Then, by default, two things "
         "happen at the same time: the coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head, and a "
-        "fresh reviewer gets the diff and the personas and returns a verdict per persona. If the handoff says review after CI is green, "
+        "fresh reviewer gets the diff and the personas and returns a verdict per persona, if the review check says yes for the PR. If it "
+        "says no, no reviewer starts. If the handoff says review after CI is green, "
         "the reviewer starts after the green result. Only if CI went red or a finding blocks, the implementer fixes it and pushes, CI "
-        "runs again and a new reviewer looks at the new head. Then the coordinator runs gate.sh with the PR and the SHA, CI answers "
+        "runs again and a new reviewer looks at the new head, or, for a PR that had no review, the check runs again. Then the coordinator runs gate.sh with the PR and the SHA, CI answers "
         "exit 0 with the same head, and the coordinator hands the merge to you, or merges itself if allowed.",
         body)
 
