@@ -399,7 +399,7 @@ bash ~/.claude/lib/review-needed.sh <base>
 
 **The threshold.** More than 200 counted lines means yes. Set `REVIEW_LINES` to another positive whole number to change it.
 
-**Risk paths.** `.claude/review-paths` at the root of the repo holds one shell pattern per line, matched against the path of each changed file from the root. A match means yes at any size, also for a file that is not counted, a deleted one and the old path of a renamed one. `*` also matches `/`, and a folder needs the `/` at the end (`src/auth/`) to match everything under it. Blank lines and lines that start with `#` are skipped. A comment after a pattern on the same line is not supported: it becomes part of the pattern. Without the file, or with an empty one, only the size decides. A change to the list itself (added, edited, renamed or deleted) always means yes, whatever the list says, so a change cannot take its own path off it. The same holds for a `.gitattributes` in any folder, because it can make git take a text file for binary, which counts 0 lines. The list must be a regular file that git tracks: a change to an ignored list, or to the target of a symlinked one, is not seen.
+**Risk paths.** `.claude/review-paths` at the root of the repo holds one shell pattern per line, matched against the path of each changed file from the root. A match means yes at any size, also for a file that is not counted, a deleted one and the old path of a renamed one. `*` also matches `/`, and a folder needs the `/` at the end (`src/auth/`) to match everything under it. Blank lines and lines that start with `#` are skipped. A comment after a pattern on the same line is not supported: it becomes part of the pattern. Without the file, or with an empty one, only the size decides. A change to the list itself (added, edited, renamed or deleted) always means yes, whatever the list says, so a change cannot take its own path off it. The same holds for a `.gitattributes` in any folder, because it can make git take a text file for binary, which counts 0 lines. The list must be a regular file that git tracks: a change to an ignored list, or to the target of a symlinked one, is not seen. A tracked list that is not checked out (a sparse checkout without `.claude/`) answers that it could not measure.
 
 ```text
 # .claude/review-paths
@@ -416,9 +416,9 @@ src/auth/*
 | `review: no (87 lines, no risk path)` | 0 |
 | `review: yes (could not measure: <reason>)` | 2 |
 
-**When it cannot measure, it says yes:** outside a git work tree, with an unknown base or no argument, with a bad `REVIEW_LINES`, with a list it cannot read, with an untracked file it cannot read, or with an untracked folder that holds its own git repo. It also says yes when git prints a warning while it lists the changes, for example about a folder it cannot open; the warning about line endings is the exception.
+**When it cannot measure, it says yes:** outside a git work tree, with an unknown base or no argument, with a bad `REVIEW_LINES`, with a list it cannot read, with an untracked file it cannot read, or with a tracked list that is not checked out. It also says yes when git prints a warning while it lists the changes, for example about a folder it cannot open; the warning about line endings is the exception.
 
-**Limits.** The script measures what git reports against the working tree. A submodule change counts as about 2 lines, whatever changed inside it. Work that was committed and then removed again in the working tree is not counted. A file marked `assume-unchanged` is not seen.
+**Limits.** The script measures what git reports against the working tree. A submodule change counts as about 2 lines, whatever changed inside it. Work that was committed and then removed again in the working tree is not counted. A file marked `assume-unchanged` is not seen. An untracked folder that is a git repo of its own, such as a linked worktree under `.claude/worktrees/`, is not counted and its paths are not checked: git treats it as a separate repo.
 
 ## Settings, line by line
 

@@ -35,8 +35,6 @@ case "$limit" in ''|*[!0-9]*) unknown "REVIEW_LINES is not a positive whole numb
 limit=$((10#$limit))
 
 top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ] && cd "$top" 2>/dev/null || unknown "not inside a git work tree"
-# An argument that starts with "-" would be read by git as an option.
-case "$1" in -*) unknown "unknown base: $1" ;; esac
 base=$(git rev-parse --verify -q "$1^{commit}" 2>/dev/null) || unknown "unknown base: $1"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/review-needed.XXXXXX" 2>/dev/null) || unknown "no temporary folder"
@@ -48,8 +46,15 @@ git diff --numstat -z --no-renames --ignore-submodules=none "$base" -- > "$work/
 git ls-files -z --others --exclude-standard > "$work/untracked" 2>>"$work/warnings" || unknown "git ls-files failed"
 # git only warns, and exits 0, when it cannot read a folder, and the lists then lack its files. The warning about line
 # endings, which a repo with core.autocrlf gives for any edit, says nothing about what is listed.
+# The patterns are git's whole lines (the last two of git before 2.37), so a path that holds the same words does not pass.
 while IFS= read -r w; do
-  case "$w" in *"will be replaced by"*|"The file will have its original line endings"*) ;; *) unknown "git warned: $w" ;; esac
+  case "$w" in
+    "warning: in the working copy of '"*"', LF will be replaced by CRLF the next time Git touches it") ;;
+    "warning: in the working copy of '"*"', CRLF will be replaced by LF the next time Git touches it") ;;
+    "warning: LF will be replaced by CRLF in "*.|"warning: CRLF will be replaced by LF in "*.) ;;
+    "The file will have its original line endings in your working directory") ;;
+    *) unknown "git warned: $w" ;;
+  esac
 done < "$work/warnings"
 
 patterns=()
@@ -71,12 +76,13 @@ fi
 
 total=0
 risk=""
+listchanged=""
 # seen <path> <lines>: one changed file
 seen() {
   local i=0
   # The list itself, whatever it says: a change could otherwise take its own path off it. And .gitattributes, which can
   # make git take text for binary, counted as 0 lines.
-  [ -n "$risk" ] || [ "$1" != "$list" ] || risk=$1
+  [ "$1" != "$list" ] || { listchanged=1; [ -n "$risk" ] || risk=$1; }
   [ -n "$risk" ] || [ "${1##*/}" != .gitattributes ] || risk=$1
   while [ -z "$risk" ] && [ "$i" -lt "${#patterns[@]}" ]; do
     # unquoted on purpose: the line of the list is a glob
@@ -98,12 +104,19 @@ while IFS= read -r -d '' rec; do
   seen "$path" $((added + deleted))
 done < "$work/tracked"
 
+# A sparse checkout can leave the list out: git has it, the disk does not, and that is not "no list". A deleted list
+# is in the diff and answers yes by itself.
+if [ ! -e "$list" ] && [ ! -L "$list" ] && [ -z "$listchanged" ]; then
+  kept=$(git ls-files -- "$list" 2>/dev/null) || unknown "git ls-files failed"
+  [ -z "$kept" ] || unknown "$list is tracked but not checked out"
+fi
+
 while IFS= read -r -d '' path; do
+  # a folder is a repository of its own (a linked worktree too): git lists it whole, and it is not part of this change
+  case "$path" in */) continue ;; esac
   if [ -L "$path" ]; then
     n=1
   else
-    # a folder here is a repository of its own, whose files git does not list
-    [ -f "$path" ] && [ -r "$path" ] || unknown "cannot count the untracked path $path"
     # git counts, so that a binary file and a last line without a newline are treated as in the tracked part.
     # --no-index exits 1 when the two differ.
     # "./", because git reads a file named "-" as stdin, which here is the list of files.

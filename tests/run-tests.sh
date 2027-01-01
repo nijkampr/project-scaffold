@@ -7027,7 +7027,8 @@ rn_case "not a git repository"           2 "$(rn_bad 'not inside a git work tree
 rn_case "inside the .git folder"         2 "$(rn_bad 'not inside a git work tree')" 'rm -rf .git; git init -q --bare .'
 rn_case "a list that is a folder"        2 "$(rn_bad 'cannot read .claude/review-paths')" 'mkdir .claude/review-paths'
 rn_case "a list that is a link to nothing" 2 "$(rn_bad 'cannot read .claude/review-paths')" 'ln -s nowhere .claude/review-paths'
-rn_case "an untracked repository of its own cannot be counted" 2 "$(rn_bad 'cannot count the untracked path sub/')" 'git init -q sub; echo x > sub/a'
+rn_case "an untracked repository of its own is not counted" 0 "$(rn_no 1)" 'git init -q sub; rn_n 500 > sub/a.sh; echo x > src/a.sh'
+rn_case "a linked worktree inside the repo is not counted"  0 "$(rn_no 1)" 'rn_g worktree add -q -b wt .claude/worktrees/w; rn_n 500 > .claude/worktrees/w/a.sh; echo x > src/a.sh'
 rn_case "a diff that git cannot make"    2 "$(rn_bad 'git diff failed')" 'echo x >> src/old.sh; b=$(rn_g rev-parse HEAD:src/old.sh); rm -f ".git/objects/${b%"${b#??}"}/${b#??}"'
 if [ "$(id -u)" = 0 ]; then skipn "review-needed: unreadable untracked file: root reads everything"
 else rn_case "an untracked file that cannot be read" 2 "$(rn_bad 'cannot count the untracked path src/secret')" 'echo x > src/secret; chmod 000 src/secret'; fi
@@ -7050,9 +7051,28 @@ rn_case "a file that only ends in .gitattributes is an ordinary file" 0 "$(rn_no
 rn_case "a byte order mark before the first pattern of the list" 0 "$(rn_risk src/a.key)" 'printf "\357\273\277src/*.key\n" > .claude/review-paths; rn_commit; echo x > src/a.key' HEAD
 rn_case "a submodule change counts even when the repo is set to ignore submodules" 0 "$(rn_no 2)" 'git init -q sub; git -C sub -c user.name=t -c user.email=t@t commit -q --allow-empty -m a; rn_commit; git -C sub -c user.name=t -c user.email=t@t commit -q --allow-empty -m b; rn_g config diff.ignoreSubmodules all' HEAD
 
+# The exception for line endings holds for git's whole line only, not for a path that holds the same words.
+if [ "$(id -u)" = 0 ]; then skipn "review-needed: unreadable folder named like the line ending warning: root reads everything"
+else
+  rn_new; rn_w="src/LF will be replaced by CRLF the next time Git touches it"; mkdir "$rnd/$rn_w"; rn_n 500 > "$rnd/$rn_w/a.sh"; chmod 000 "$rnd/$rn_w"
+  o=$(cd "$rnd" && lim 60 bash "$rns" "$rn_base" 2>/dev/null); rc=$?; chmod 755 "$rnd/$rn_w"
+  upx "review-needed: an unreadable folder named like the line ending warning: yes and exit 2" '[ "$rc" = 2 ] && [[ "$o" == "review: yes (could not measure: git warned: "*"could not open directory"* ]]'
+fi
+
+# A sparse checkout that leaves .claude/ out keeps the list in git but not on disk: that is not "no list".
+rn_sparse='mkdir -p .claude; echo "src/*" > .claude/review-paths; rn_commit; rn_g sparse-checkout set --cone src'
+rn_case "a list that a sparse checkout leaves out"           2 "$(rn_bad '.claude/review-paths is tracked but not checked out')" "$rn_sparse; echo x > src/a.sh" HEAD
+rn_case "a list left out by a sparse checkout, but changed since the base" 0 "$(rn_risk .claude/review-paths)" "$rn_sparse" HEAD~1
+
 # A git that fails without a word (killed, say): the exit status is then all there is. The fake fails the one call named in RN_FAIL.
 rn_git="$tmp/rn-git"; mkdir -p "$rn_git"
-printf '#!/bin/sh\ncase " $* " in *" $RN_FAIL "*) [ -z "$RN_OUT" ] || printf "0\\t0\\tx\\n"; exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$rn_git/git"; chmod +x "$rn_git/git"
+printf '#!/bin/sh\ncase "$1" in ls-files) [ -z "$RN_WARN" ] || printf "%%s\\n" "$RN_WARN" >&2 ;; esac\ncase " $* " in *" $RN_FAIL "*) [ -z "$RN_OUT" ] || printf "0\\t0\\tx\\n"; exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$rn_git/git"; chmod +x "$rn_git/git"
+rn_old='warning: LF will be replaced by CRLF in src/a.sh.
+The file will have its original line endings in your working directory'
+for rn_v in "$rn_old" "${rn_old/LF will be replaced by CRLF/CRLF will be replaced by LF}" "warning: in the working copy of 'src/a.sh', CRLF will be replaced by LF the next time Git touches it"; do
+  PATH="$rn_git:$PATH" RN_FAIL=none RN_OUT= RN_WARN="$rn_v" rn_case "a line ending warning of git is let through: ${rn_v%%$'\n'*}" 0 "$(rn_no 1)" 'echo x > src/a.sh'
+done
+PATH="$rn_git:$PATH" RN_FAIL="ls-files -- .claude/review-paths" RN_OUT= rn_case "the look for a tracked list fails silently" 2 "$(rn_bad 'git ls-files failed')" ':'
 PATH="$rn_git:$PATH" RN_FAIL=--no-renames RN_OUT= rn_case "git diff fails silently"   2 "$(rn_bad 'git diff failed')" 'echo x > src/a.sh'
 PATH="$rn_git:$PATH" RN_FAIL=ls-files     RN_OUT= rn_case "git ls-files fails silently" 2 "$(rn_bad 'git ls-files failed')" 'echo x > src/a.sh'
 PATH="$rn_git:$PATH" RN_FAIL=--no-index   RN_OUT=1 rn_case "the count of an untracked file fails after it printed" 2 "$(rn_bad 'cannot count the untracked path src/a.sh')" 'echo x > src/a.sh'
