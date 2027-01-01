@@ -889,8 +889,8 @@ def fig_install(C):
     h = tight_h(y - 8)
     return diagram(
         h, "What install.sh prints on a clean home folder",
-        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 29 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
-        "29 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
+        "The output of bash install.sh on a machine without a Claude settings file. One added line per file, 30 in all, and before the settings.json line a list of what the kit's file sets. Then what happened: "
+        "30 files added, none skipped, nothing overwritten, and the kit version. Then what to do next: restart Claude Code, optionally install ccusage, and the command for a new project.",
         body)
 
 

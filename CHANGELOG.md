@@ -4,6 +4,7 @@ What changed in the kit, newest first: one line per merged pull request, the sub
 
 ## [Unreleased]
 
+- A new script, `~/.claude/lib/review-needed.sh`, says whether work that has not been reviewed needs a review: yes above 200 changed lines of code and tests, on a path listed in `.claude/review-paths` or on a change to that file or to a `.gitattributes`, and yes when it cannot measure. The kit's instructions do not call it yet (#153)
 - The docs publish the trial of the larger build task: plain Claude Code, the kit without review, the kit and `kit-next` had no defect on 51 graded parts, one run each, at $6.85, $6.35, $9.01 and $9.01. By the plan the task is still too easy and no counted set starts (#152)
 - The docs restate the plan of the set on the build task for its larger size, before any run on it: a new trial first, 6 counted runs per side, a total limit that stays at 300 dollars, and every run scored again when a fault in the judge is fixed. The note on how the judge reads the total of `worker summary` is corrected. No run with a model has been made (#151)
 - The build task of the investigation task, `VS_INCIDENT=e`, is larger: one session takes five tickets in a row in fourteen prompts, a later prompt withdraws a criterion of the first, and a judge without a model grades 52 parts after the last prompt, one of them only when the session's history holds a commit from before its table. A session with no install passed all 21 parts of the first version in seven minutes. No run with a model has been made on the larger one (#149)
