@@ -829,12 +829,12 @@ hxi() { # <description> <want exit> <text the output must hold> <mode flags, may
 }
 hxc() { local d="$1"; count=$((count + 1)); if eval "$2"; then echo "ok    $d"; else failed=$((failed + 1)); echo "FAIL  $d"; fi; }
 hxh="$c1/home"; rm -rf "$hxh"; mkdir -p "$hxh"
-hxi "hostile env: install.sh, relative path and CDPATH, adds the kit files" 0 "29 file(s) added" ""
+hxi "hostile env: install.sh, relative path and CDPATH, adds the kit files" 0 "30 file(s) added" ""
 hxc "hostile env: install.sh really wrote the files" '[ -f "$hxh/.claude/agents/scout.md" ] && [ -x "$hxh/.claude/hooks/session-bloat-warn.sh" ]'
 hxi "hostile env: install.sh --check finds everything the same" 0 "Everything is the same as the kit" "--check"
 printf 'mine\n' > "$hxh/.claude/agents/scout.md"
 hxi "hostile env: install.sh --update saves the changed file" 0 "updated: .claude/agents/scout.md" "--update"
-hxi "hostile env: install.sh --uninstall removes the kit files" 0 "removed 30 file(s)" "--uninstall"
+hxi "hostile env: install.sh --uninstall removes the kit files" 0 "removed 31 file(s)" "--uninstall"
 hxn="$c1/newrepo"; rm -rf "$hxn"; mkdir -p "$hxn"; git init -q "$hxn"
 o=$(cd "$c1" && lim 60 hostile bash scaf/new-project.sh --run "$hxn" 2>&1); rc=$?
 hxc "hostile env: new-project.sh --run, relative path and CDPATH, adds the kit files" '[ "$rc" = 0 ] && [ -f "$hxn/CLAUDE.md" ] && [ -f "$hxn/.claude/gate.sh" ] && [[ "$o" == *"added: CLAUDE.md"* ]]'
@@ -2811,7 +2811,7 @@ up_one() { local n=0 f; for f in "$1"/*; do [ -e "$f" ] && n=$((n + 1)); done; [
 uh="$tmp/uh1"; mkdir "$uh"; ko="$root/kit"
 o=$(up_inst --update); rc=$?
 up_case "update: fresh HOME exits 0"                       [ "$rc" = 0 ]
-up_case "update: fresh HOME adds all 29 files"             up_has "$o" "29 file(s) added"
+up_case "update: fresh HOME adds all 30 files"             up_has "$o" "30 file(s) added"
 up_case "update: fresh HOME installs settings.json"        up_same "$uh/.claude/settings.json" "$ko/settings.example.json"
 up_case "update: fresh HOME makes no backup folder"        [ ! -e "$uh/.claude/backups" ]
 upx "update: fresh HOME keeps hooks executable" '       [ -x "$uh/.claude/hooks/session-bloat-warn.sh" ] && [ -x "$uh/.claude/statusline-command.sh" ]'
@@ -2955,7 +2955,7 @@ uh="$tmp/uh5"; mkdir "$uh"; up_inst > /dev/null
 rm "$uh/.claude/agents/scout.md"; mkdir "$uh/.claude/agents/scout.md"
 before="$(up_snap)"; o=$(up_inst --check); rc=$?; after="$(up_snap)"
 upx "dir destination: --check says not a regular file, exit 1" '[ "$rc" = 1 ] && up_has "$o" "not a regular file: .claude/agents/scout.md"'
-upx "dir destination: own count, no differs, no --update hint" 'up_has "$o" "27 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"'
+upx "dir destination: own count, no differs, no --update hint" 'up_has "$o" "28 same, 0 missing, 0 differ from the kit copy, 1 not a regular file" && up_not "$o" "differs:" && up_not "$o" "install.sh --update"'
 up_case "dir destination: says it needs fixing by hand"   up_has "$o" "Needs fixing by hand"
 up_case "dir destination: --check changes nothing"        [ "$before" = "$after" ]
 printf 'changed\n' > "$uh/.claude/agents/reviewer.md"
@@ -3007,7 +3007,7 @@ up_case "check: points to --update when something differs" up_has "$o" "install.
 up_case "check: changes nothing (listing and checksums)"   [ "$before" = "$after" ]
 
 # --check summary numbers when files differ and are missing (scout.md differs, the hook is missing)
-up_case "check: summary counts differ and missing files"   up_has "$o" "27 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
+up_case "check: summary counts differ and missing files"   up_has "$o" "28 same, 1 missing, 1 differ from the kit copy. Nothing was changed."
 
 # plain install closing text
 uh="$tmp/uh3"; mkdir "$uh"; up_inst > /dev/null
@@ -3311,7 +3311,7 @@ upx "half-written copy in --update: your file is back, no cut-off file, no temp 
 
 # M3: the manifest. A kit that moved on since the install must not turn untouched files into yours.
 uh="$tmp/m3"; rm -rf "$uh" "$tmp/kit-new"; mkdir "$uh"; up_inst > /dev/null
-upx "manifest: install writes one line per kit file" '[ -f "$uh/.claude/scaffold-manifest" ] && [ "$(wc -l < "$uh/.claude/scaffold-manifest" | tr -d " ")" = 29 ] && grep -q "agents/scout.md" "$uh/.claude/scaffold-manifest" && ! grep -q "settings.scaffold" "$uh/.claude/scaffold-manifest"'
+upx "manifest: install writes one line per kit file" '[ -f "$uh/.claude/scaffold-manifest" ] && [ "$(wc -l < "$uh/.claude/scaffold-manifest" | tr -d " ")" = 30 ] && grep -q "agents/scout.md" "$uh/.claude/scaffold-manifest" && ! grep -q "settings.scaffold" "$uh/.claude/scaffold-manifest"'
 mkdir -p "$tmp/kit-new"; cp -R "$root/install.sh" "$root/VERSION" "$ko" "$tmp/kit-new/"
 printf '\nnew in the kit\n' >> "$tmp/kit-new/kit/agents/scout.md"; printf '\n# new\n' >> "$tmp/kit-new/kit/agents/reviewer.md"
 cp -R "$uh" "$tmp/m3-copy"
@@ -3320,7 +3320,7 @@ printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
 o=$(up_new --uninstall); rc=$?
 upx "manifest: --uninstall with a newer kit removes the file you did not change" '[ "$rc" = 0 ] && [ ! -e "$uh/.claude/agents/scout.md" ] && up_has "$o" "removed: .claude/agents/scout.md (an older kit version, you had not changed it)"'
 upx "manifest: and keeps the one you did change, and lists it" '[ -f "$uh/.claude/agents/reviewer.md" ] && up_has "$o" "Left in place" && up_has "$o" ".claude/agents/reviewer.md" && up_has "$o" "1 of them were an older kit version"'
-upx "manifest: --uninstall removes the manifest too, and it is not counted" '[ ! -e "$uh/.claude/scaffold-manifest" ] && up_has "$o" "removed: .claude/scaffold-manifest" && up_not "$o" "removed 30 file"'
+upx "manifest: --uninstall removes the manifest too, and it is not counted" '[ ! -e "$uh/.claude/scaffold-manifest" ] && up_has "$o" "removed: .claude/scaffold-manifest" && up_not "$o" "removed 31 file"'
 uh="$tmp/m3b"; rm -rf "$uh"; cp -R "$tmp/m3-copy" "$uh"
 printf 'my own line\n' >> "$uh/.claude/agents/reviewer.md"
 o=$(up_new --update); rc=$?
@@ -3815,7 +3815,7 @@ if [ "$rc" = 0 ] && [ "$(echo "$o" | cut -d' ' -f3)" = GREEN ]; then echo "ok   
 sk="$root/kit/skills"
 uh="$tmp/sk1"; mkdir "$uh"
 o=$(up_inst); rc=$?
-upx "skills install: exits 0 and adds 29 files" '        [ "$rc" = 0 ] && up_has "$o" "29 file(s) added"'
+upx "skills install: exits 0 and adds 30 files" '        [ "$rc" = 0 ] && up_has "$o" "30 file(s) added"'
 upx "skills install: both skills are copied unchanged" '  up_same "$uh/.claude/skills/handoff/SKILL.md" "$sk/handoff/SKILL.md" && up_same "$uh/.claude/skills/pickup/SKILL.md" "$sk/pickup/SKILL.md"'
 upx "skills install: names them in the closing text" '   up_has "$o" "added: .claude/skills/pickup/SKILL.md" && up_has "$o" "~/.claude/skills"'
 printf 'my handoff\n' > "$uh/.claude/skills/handoff/SKILL.md"
@@ -4666,8 +4666,8 @@ dx_mk; printf '\nThe ledger is here.\n' >> "$dx/template/PROGRESS.md"; printf '\
 upx "check-docs: ledger, subagent and statusline are flagged in a template, a docs page and a skill, and a file name is not" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "template/PROGRESS.md:" "not: ledger" "docs/daily-use.md:" "not: subagent" "kit/skills/pickup/SKILL.md:" "not: statusline" && [ "$(grep -c "say progress log, agent or status line" "$dx/out")" = 3 ]'
 dx_mk; printf '\n> [!NOTE]\n> an alert\n' >> "$dx/docs/daily-use.md"; dx_sed '/^> \[!WARNING\]/d' docs/install.md; dx_run
 upx "check-docs: a GitHub alert is allowed only in install.md and reference.md, exactly one each" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "docs/daily-use.md:1: has a GitHub alert" "docs/install.md:1: needs exactly one > [!WARNING] alert" && ! grep -q "^docs/reference.md:" "$dx/out"'
-dx_mk; dx_sed 's/It copies 29 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 29 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 30 files removed/reports 17 files removed/' docs/install.md; dx_run
-upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 29" "the sample says 13 files added, a fresh install adds 29" "says --uninstall reports 17 files removed, a fresh install is 29 files and the version note"'
+dx_mk; dx_sed 's/It copies 30 files/It copies 12 files/' docs/install.md; dx_sed 's/What happened: 30 file/What happened: 13 file/' docs/install.md; dx_sed 's/reports 31 files removed/reports 17 files removed/' docs/install.md; dx_run
+upx "check-docs: the number of files install.sh copies and of files --uninstall reports, in the sentences and in the sample, must equal what the kit installs" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "says it copies 12 files, install.sh installs 30" "the sample says 13 files added, a fresh install adds 30" "says --uninstall reports 17 files removed, a fresh install is 30 files and the version note"'
 dx_mk; dx_sed '/^### delegation-nudge.sh/,$ s/^\*\*Who sees it\.\*\*/**Seen by.**/' docs/reference.md; dx_sed 's#bash ~/.claude/hooks/session-bloat-warn.sh#bash ~/hooks/session-bloat-warn.sh#' docs/troubleshooting.md; dx_run
 upx "check-docs: each hook section says who sees it, and troubleshooting has the command that tries each hook" '[ "$(cat "$dx/rc")" = 1 ] && dx_has "the section of delegation-nudge.sh has no paragraph starting" "no command that tries session-bloat-warn.sh by hand" && ! grep -q "of session-bloat-warn.sh has no paragraph" "$dx/out"'
 dx_mk; dx_sed 's/^### Streak$/### Run/' docs/glossary.md; dx_sed 's/^### Builder$/### Maker/' docs/glossary.md; dx_sed 's#glossary.md\#claude-apps-gateway#glossary.md#' README.md; dx_run
@@ -6929,6 +6929,107 @@ vslw=$({ cd "$root/tests/vs/long" && ls test_long.py test-long-*.sh | grep -vx t
 vslg=$({ sed -n 's/^ *for vsn in \([a-z ]*\); do$/\1/p' "$root/tests/run-tests.sh" | tr ' ' '\n' | grep -E '^(setup|loop|money|queue|isolation)$' | sed 's/.*/test-long-&.sh/'
   sed -n 's/^ *if lim [0-9]* python3 "$root\/tests\/vs\/long\/\(test_long\.py\)"\([ a-z-]*\) >.*/\1\2/p' "$root/tests/run-tests.sh"; } | sort)
 upx "parts: every test of tests/vs/long is run by one stage, and by one only" '[ -n "$vslw" ] && [ "$vslw" = "$vslg" ]'
+
+# --- review-needed.sh: does the change that was not reviewed yet need a review?
+rnd="$tmp/rn"; rns="$root/kit/lib/review-needed.sh"
+rn_g() { git -C "$rnd" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+rn_n() { awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) print "line " i }'; }
+rn_commit() { rn_g add -A && rn_g commit -qm c; }
+rn_new() {
+  rm -rf "$rnd"; git init -q "$rnd"; mkdir -p "$rnd/src" "$rnd/docs" "$rnd/.claude"
+  rn_n 300 > "$rnd/src/old.sh"; printf 'ignored/\n' > "$rnd/.gitignore"; rn_commit; rn_base=$(rn_g rev-parse HEAD)
+}
+# rn_case "<description>" <exit> '<the one line on stdout>' '<setup, run inside a fresh repo>' [<argument>...]   without arguments: the base
+rn_case() {
+  local d=$1 we=$2 wl=$3 setup=$4 o rc; shift 4
+  rn_new; (cd "$rnd" && eval "$setup") > /dev/null 2>&1
+  [ "$#" -gt 0 ] || set -- "$rn_base"
+  [ "$1" != none ] || shift
+  o=$(cd "$rnd/${rn_in:-.}" && lim 60 bash "$rns" "$@" 2>"$tmp/rn.err"); rc=$?
+  upx "review-needed: $d" '[ "$rc" = "$we" ] && [ "$o" = "$wl" ]'
+  [ "$rc" = "$we" ] && [ "$o" = "$wl" ] || echo "      exit $rc, output: $o $(cat "$tmp/rn.err")"
+}
+rn_no() { printf 'review: no (%s lines, no risk path)' "$1"; }
+rn_over() { printf 'review: yes (%s lines, over %s)' "$1" "${2:-200}"; }
+rn_risk() { printf 'review: yes (risk path: %s)' "$1"; }
+rn_bad() { printf 'review: yes (could not measure: %s)' "$1"; }
+
+rn_case "nothing changed is 0 lines"                   0 "$(rn_no 0)"     ':'
+rn_case "200 lines is no"                              0 "$(rn_no 200)"   'rn_n 200 > src/a.sh; rn_commit'
+rn_case "201 lines is yes"                             0 "$(rn_over 201)" 'rn_n 201 > src/a.sh; rn_commit'
+rn_case "deleted lines count"                          0 "$(rn_over 300)" 'rn_g rm -q src/old.sh; rn_commit'
+rn_case "added and deleted are summed"                 0 "$(rn_over 201)" 'rn_n 199 > src/old.sh; rn_n 100 > src/a.sh; rn_commit'
+rn_case "Markdown, docs/ and changelog lines do not count" 0 "$(rn_no 1)" 'rn_n 300 > README.md; rn_n 300 > src/notes.md; rn_n 300 > docs/a.txt; rn_n 300 > CHANGELOG; rn_n 300 > src/CHANGELOG.txt; echo x > src/a.sh; rn_commit'
+rn_case "docs lines that are not committed do not count either" 0 "$(rn_no 0)" 'rn_n 300 > docs/new.txt; rn_n 300 > NEW.md'
+rn_case "a folder named docs below the root counts"    0 "$(rn_over 201)" 'mkdir -p src/docs; rn_n 201 > src/docs/a.sh; rn_commit'
+rn_case "untracked files count, all their lines"       0 "$(rn_over 201)" 'rn_n 201 > src/new.sh'
+rn_case "an untracked file without a last newline counts that line" 0 "$(rn_no 2)" 'printf "a\nb" > src/new.sh'
+rn_case "an ignored file does not count"               0 "$(rn_no 0)"     'mkdir ignored; rn_n 300 > ignored/big.sh'
+rn_case "staged changes count"                         0 "$(rn_over 201)" 'rn_n 201 > src/a.sh; rn_g add src/a.sh'
+rn_case "unstaged changes count"                       0 "$(rn_over 201)" '{ cat src/old.sh; rn_n 201; } > t; mv t src/old.sh'
+rn_case "committed, staged, unstaged and untracked add up" 0 "$(rn_no 10)" 'rn_n 1 > src/a.sh; rn_commit; rn_n 2 > src/b.sh; rn_g add src/b.sh; rn_n 3 >> src/old.sh; rn_n 4 > src/c.sh'
+rn_case "a binary file is 0 lines"                     0 "$(rn_no 0)"     'printf "a\000b\n\n\n" > src/new.bin; printf "c\000d\n\n" > src/tracked.bin; rn_g add src/tracked.bin'
+rn_case "an empty untracked file is 0 lines"           0 "$(rn_no 0)"     ': > src/empty'
+rn_case "a file name with a space, tracked and untracked" 0 "$(rn_over 202)" 'rn_n 101 > "src/a b.sh"; rn_commit; rn_n 101 > "src/c d.sh"'
+rn_case "an untracked file named - is counted, and so are the ones after it" 0 "$(rn_over 202)" 'rn_n 101 > ./-; rn_n 101 > src/z.sh'
+rn_case "a symlink that leads nowhere is counted as 1 line" 0 "$(rn_no 1)" 'ln -s nowhere src/link'
+rn_case "a renamed file counts as deleted and added"   0 "$(rn_over 600)" 'rn_g mv src/old.sh src/new.sh; rn_commit'
+rn_case "git settings of the repo do not hide a change" 0 "$(rn_over 201)" 'rn_g config diff.relative true; rn_g config status.showUntrackedFiles no; rn_n 201 > src/a.sh; rn_g add src/a.sh'
+rn_in=docs
+rn_case "run from a folder below the root, the whole repo is measured" 0 "$(rn_over 201)" 'rn_g config diff.relative true; rn_n 101 > src/a.sh; rn_g add src/a.sh; rn_n 100 > src/b.sh'
+rn_in=""
+
+rn_list='printf "%s\n" "# comment" "" "  " "src/*.key" "infra/" "docs/security.md" "with space/x y.txt" > .claude/review-paths; rn_commit; rn_base=$(rn_g rev-parse HEAD)'
+# rn_risk_case "<description>" '<path reported>' '<setup after the list is committed>'   the case sets the base after the list
+rn_risk_case() {
+  local d=$1 p=$2 o rc
+  rn_new; (cd "$rnd" && mkdir -p infra/deep "with space" && echo k > src/gone.key && echo m > infra/moved.tf && eval "$rn_list" && eval "$3") > /dev/null 2>&1
+  o=$(cd "$rnd" && lim 60 bash "$rns" "$(git -C "$rnd" log --format=%H -n 1 -- .claude/review-paths)" 2>"$tmp/rn.err"); rc=$?
+  upx "review-needed: $d" '[ "$rc" = 0 ] && [ "$o" = "$p" ]'
+  [ "$rc" = 0 ] && [ "$o" = "$p" ] || echo "      exit $rc, output: $o $(cat "$tmp/rn.err")"
+}
+rn_risk_case "a glob in the list: yes at 1 line"            "$(rn_risk src/a.key)"        'echo x > src/a.key'
+rn_risk_case "a folder pattern matches everything under it" "$(rn_risk infra/deep/a.tf)"  'echo x > infra/deep/a.tf; rn_commit'
+rn_risk_case "a deleted file takes part"                    "$(rn_risk src/gone.key)"     'rm src/gone.key'
+rn_risk_case "the path a file was renamed from takes part"  "$(rn_risk infra/moved.tf)"   'rn_g mv infra/moved.tf src/moved.tf'
+rn_risk_case "a docs file listed as risk"                   "$(rn_risk docs/security.md)" 'echo x > docs/security.md'
+rn_risk_case "a binary file takes part"                     "$(rn_risk infra/a.bin)"      'printf "a\000b" > infra/a.bin'
+rn_risk_case "a risk path with spaces"                      "$(rn_risk "with space/x y.txt")" 'echo x > "with space/x y.txt"'
+rn_risk_case "a change of the file mode alone takes part"   "$(rn_risk src/gone.key)"     'chmod +x src/gone.key; rn_g config core.fileMode true'
+rn_risk_case "a risk path wins over the line count"         "$(rn_risk src/a.key)"        'rn_n 500 > src/a.key'
+rn_risk_case "comments, blank lines and other paths match nothing" "$(rn_no 2)"           'echo x > src/other.sh; echo y > "# comment"'
+rn_case "a list without a last newline and with CRLF still matches" 0 "$(rn_risk src/a.key)" 'printf "# c\r\nsrc/*.pem\r\n/src/*.key" > .claude/review-paths; echo x > src/a.key'
+rn_case "a newline in a file name does not break the one line" 0 "$(rn_risk 'src/a?b.key')" 'echo "src/*.key" > .claude/review-paths; rn_nl=$(printf "a\nb"); echo x > "src/$rn_nl.key"'
+rn_case "no list: size only"                           0 "$(rn_no 1)"     'echo x > src/a.key'
+rn_case "an empty list: size only"                     0 "$(rn_no 1)"     ': > .claude/review-paths; rn_commit; echo x > src/a.key' HEAD
+
+REVIEW_LINES=10 rn_case "REVIEW_LINES: 10 lines is no"   0 "$(rn_no 10)"      'rn_n 10 > src/a.sh'
+REVIEW_LINES=10 rn_case "REVIEW_LINES: 11 lines is yes"  0 "$(rn_over 11 10)" 'rn_n 11 > src/a.sh'
+REVIEW_LINES=500 rn_case "REVIEW_LINES: a higher number" 0 "$(rn_no 201)"     'rn_n 201 > src/a.sh'
+for rn_v in 0 00 -1 1.5 abc "" " 5" "5 " 1234567890; do
+  REVIEW_LINES="$rn_v" rn_case "REVIEW_LINES='$rn_v' is an error: yes and exit 2" 2 "$(rn_bad "REVIEW_LINES is not a positive whole number: $rn_v")" ':'
+done
+rn_case "no argument"                    2 "$(rn_bad 'give one argument, the base commit')" ':' none
+rn_case "an empty argument"              2 "$(rn_bad 'give one argument, the base commit')" ':' ""
+rn_case "two arguments"                  2 "$(rn_bad 'give one argument, the base commit')" ':' HEAD HEAD
+rn_case "an unknown base"                2 "$(rn_bad 'unknown base: nosuch')" ':' nosuch
+rn_case "a base that looks like an option" 2 "$(rn_bad 'unknown base: --cached')" ':' --cached
+rn_case "a base that is a tree, not a commit" 2 "$(rn_bad 'unknown base: HEAD^{tree}')" ':' 'HEAD^{tree}'
+rn_case "not a git repository"           2 "$(rn_bad 'not inside a git work tree')" 'rm -rf .git'
+rn_case "inside the .git folder"         2 "$(rn_bad 'not inside a git work tree')" 'rm -rf .git; git init -q --bare .'
+rn_case "a list that is a folder"        2 "$(rn_bad 'cannot read .claude/review-paths')" 'mkdir .claude/review-paths'
+rn_case "a list that is a link to nothing" 2 "$(rn_bad 'cannot read .claude/review-paths')" 'ln -s nowhere .claude/review-paths'
+rn_case "an untracked repository of its own cannot be counted" 2 "$(rn_bad 'cannot count the untracked path sub/')" 'git init -q sub; echo x > sub/a'
+rn_case "a diff that git cannot make"    2 "$(rn_bad 'git diff failed')" 'echo x >> src/old.sh; b=$(rn_g rev-parse HEAD:src/old.sh); rm -f ".git/objects/${b%"${b#??}"}/${b#??}"'
+if [ "$(id -u)" = 0 ]; then skipn "review-needed: unreadable untracked file: root reads everything"
+else rn_case "an untracked file that cannot be read" 2 "$(rn_bad 'cannot count the untracked path src/secret')" 'echo x > src/secret; chmod 000 src/secret'; fi
+# Called with sh (dash on Debian and Ubuntu) it may measure or say that it cannot, and it never says no for a large change.
+rn_new; rn_n 300 > "$rnd/src/a.sh"
+o=$(cd "$rnd" && lim 60 sh "$rns" "$rn_base" 2>/dev/null); rc=$?
+upx "review-needed: run with sh it never says no for 300 lines" 'case "$rc:$o" in "0:review: yes (300 lines, over 200)"|"2:review: yes (could not measure: run it with bash)") true ;; *) false ;; esac'
+# It must leave the repo and its index as they are.
+rn_new; rn_n 3 > "$rnd/src/a.sh"; rn_b=$(rn_g status --porcelain); (cd "$rnd" && lim 60 bash "$rns" "$rn_base") >/dev/null 2>&1
+upx "review-needed: the repo is left as it was" '[ "$(rn_g status --porcelain)" = "$rn_b" ]'
 
 fi # part core
 

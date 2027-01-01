@@ -150,6 +150,7 @@ plan() {
   for f in "$here"/kit/output-styles/*.md; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/output-styles/$(basename "$f")"; done
   for f in "${persona_files[@]}"; do [ -e "$f" ] && printf '%s\t%s\n' "$f" "$C/personas/${f#"$here/kit/personas/"}"; done
   printf '%s\t%s\n' "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
+  printf '%s\t%s\n' "$here/kit/lib/review-needed.sh" "$C/lib/review-needed.sh"
   printf '%s\t%s\n' "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
   printf '%s\t%s\n' "$here/kit/settings.example.json" "$C/settings.json"
   printf '%s\t%s\n' "$here/kit/settings.example.json" "$C/settings.scaffold.json"
@@ -569,6 +570,7 @@ for f in "$here"/kit/hooks/*.sh; do put "$f" "$C/hooks/$(basename "$f")"; done
 for f in "$here"/kit/output-styles/*.md; do put "$f" "$C/output-styles/$(basename "$f")"; done
 for f in "${persona_files[@]}"; do if [ -e "$f" ]; then put "$f" "$C/personas/${f#"$here/kit/personas/"}"; fi; done
 put "$here/kit/lib/statusline-cost.sh" "$C/lib/statusline-cost.sh"
+put "$here/kit/lib/review-needed.sh" "$C/lib/review-needed.sh"
 put "$here/kit/lib/statusline-command.sh" "$C/statusline-command.sh"
 merge=0; fresh=0; scafskip=0; setsame=0
 if [ "$(status "$here/kit/settings.example.json" "$C/settings.json")" = same ]; then
@@ -616,7 +618,7 @@ if [ "$fresh" = 0 ]; then guard_notice; personas_notice; fi
 write_manifest
 write_version 0
 echo "Kit version $(kit_version), noted in ~/.claude/scaffold-version when it was not there yet."
-echo "Agents went to ~/.claude/agents, review personas to ~/.claude/personas, skills to ~/.claude/skills, hooks to ~/.claude/hooks, the output style to ~/.claude/output-styles (not switched on), the status line to ~/.claude/statusline-command.sh and ~/.claude/lib."
+echo "Agents went to ~/.claude/agents, review personas to ~/.claude/personas, skills to ~/.claude/skills, hooks to ~/.claude/hooks, the output style to ~/.claude/output-styles (not switched on), the status line to ~/.claude/statusline-command.sh, its cost script and review-needed.sh to ~/.claude/lib."
 if [ "$fresh" = 1 ]; then
   echo
   echo "A new ~/.claude/settings.json was written from the kit (what it sets is listed above). Review it: open ~/.claude/settings.json."

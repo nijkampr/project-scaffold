@@ -30,6 +30,7 @@ Back to the [README](../README.md). Next: [glossary](glossary.md).
 | One guard hook | `~/.claude/hooks/` | [below](#the-agent-guard) |
 | One output style (off until you switch it on) | `~/.claude/output-styles/direct.md` | [below](#the-output-style) |
 | Status line | `~/.claude/statusline-command.sh` and `~/.claude/lib/statusline-cost.sh` | [below](#the-status-line) |
+| A check whether unreviewed work needs a review | `~/.claude/lib/review-needed.sh` | [below](#the-review-check) |
 | Settings | `~/.claude/settings.json` or `settings.scaffold.json` | [below](#settings-line-by-line) |
 
 `install.sh --update` keeps your replaced files in `~/.claude/backups/scaffold-<date>-<time>/`, one folder per run, under the same paths they had in `~/.claude`. The kit never deletes that folder.
@@ -384,6 +385,40 @@ Dollar amounts are estimates at list price, not your bill. On Pro, Max and Ultra
 
 With `CC_STATUS_USAGE` set to `limits` or `off` the status line does not run ccusage, so ccusage uses no network for it.
 
+## The review check
+
+[kit/lib/review-needed.sh](../kit/lib/review-needed.sh) answers one question: does the work that has not been reviewed yet need a review? **The kit's instructions do not call it yet.** You can run it yourself, inside a git repo:
+
+```bash
+bash ~/.claude/lib/review-needed.sh <base>
+```
+
+`<base>` is the commit the unreviewed work started from, or the commit of the last review. The script compares it with the working tree: committed, staged and unstaged changes, plus untracked files that git does not ignore (all their lines count as added).
+
+**What counts.** Added plus deleted lines of code and tests. Markdown files (`*.md`), the `docs/` folder at the root of the repo and files whose name starts with `CHANGELOG` do not count. A binary file counts 0 lines. A renamed file counts as one deleted and one added.
+
+**The threshold.** More than 200 counted lines means yes. Set `REVIEW_LINES` to another positive whole number to change it.
+
+**Risk paths.** `.claude/review-paths` at the root of the repo holds one shell pattern per line, matched against the path of each changed file from the root. A match means yes at any size, also for a file that is not counted, a deleted one and the old path of a renamed one. `*` also matches `/`, and a pattern that ends in `/` matches everything under that folder. Blank lines and lines that start with `#` are skipped. Without the file, or with an empty one, only the size decides. The script reads the file as it is in the working tree, so a change that removes a line from it is checked against the shorter list. To have changes to the list itself reviewed, list `.claude/review-paths` in it.
+
+```text
+# .claude/review-paths
+.claude/review-paths
+.github/workflows/
+src/auth/*
+```
+
+**The answer** is one line:
+
+| Line | Exit status |
+|---|---|
+| `review: yes (312 lines, over 200)` | 0 |
+| `review: yes (risk path: .github/workflows/ci.yml)` | 0 |
+| `review: no (87 lines, no risk path)` | 0 |
+| `review: yes (could not measure: <reason>)` | 2 |
+
+**When it cannot measure, it says yes:** outside a git work tree, with an unknown base or no argument, with a bad `REVIEW_LINES`, with a list it cannot read, with an untracked file it cannot read, or with an untracked folder that holds its own git repo.
+
 ## Settings, line by line
 
 [kit/settings.example.json](../kit/settings.example.json):
@@ -466,7 +501,7 @@ After `install.sh`, and after one `--update` that replaced a file:
 ~/.claude/skills/              handoff/SKILL.md, pickup/SKILL.md
 ~/.claude/hooks/               agent-guard.sh, session-bloat-warn.sh, delegation-nudge.sh
 ~/.claude/output-styles/       direct.md
-~/.claude/lib/                 statusline-cost.sh
+~/.claude/lib/                 statusline-cost.sh, review-needed.sh
 ~/.claude/statusline-command.sh
 ~/.claude/settings.json        or settings.scaffold.json next to yours
 ~/.claude/scaffold-version     kit version, see "Which kit version a file came from"

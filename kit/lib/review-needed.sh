@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Does the change that has not been reviewed yet need a review?
+#
+# Usage:  review-needed.sh <base>    (run inside a git repo)
+# <base> is the commit the unreviewed work started from, or the commit of the last review. It is compared with the working tree:
+# committed, staged and unstaged changes, plus untracked files that are not ignored.
+#
+# One line on stdout:
+#   review: yes (312 lines, over 200)                  exit 0
+#   review: yes (risk path: .github/workflows/ci.yml)  exit 0
+#   review: no (87 lines, no risk path)                exit 0
+#   review: yes (could not measure: <reason>)          exit 2
+# It never says no when something failed.
+#
+# Counted: added plus deleted lines. Not counted: *.md, docs/ at the root of the repo, CHANGELOG*, binary files.
+# REVIEW_LINES        yes when more lines than this are counted (default 200)
+# .claude/review-paths  at the root of the repo: one shell glob per line. A changed file that matches one means yes at any size.
+#                     "*" also matches "/". A pattern that ends in "/" matches everything under that folder.
+
+# Under sh the loops below would read nothing and the answer would be a wrong "no".
+if [ -z "${BASH_VERSION:-}" ]; then echo "review: yes (could not measure: run it with bash)"; exit 2; fi
+set -u
+export LC_ALL=C
+
+# A file name or an argument may hold a newline: the answer stays one line.
+answer() { printf 'review: %s\n' "${1//[[:cntrl:]]/?}"; }
+unknown() { answer "yes (could not measure: $1)"; exit 2; }
+
+[ "$#" -eq 1 ] && [ -n "$1" ] || unknown "give one argument, the base commit"
+limit=${REVIEW_LINES-200}
+case "$limit" in ''|*[!0-9]*) unknown "REVIEW_LINES is not a positive whole number: $limit" ;; esac
+# Nine digits at most: a longer number does not fit the arithmetic of every bash.
+[ "${#limit}" -le 9 ] && [ "$((10#$limit))" -gt 0 ] || unknown "REVIEW_LINES is not a positive whole number: $limit"
+limit=$((10#$limit))
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ] && cd "$top" 2>/dev/null || unknown "not inside a git work tree"
+# An argument that starts with "-" would be read by git as an option.
+case "$1" in -*) unknown "unknown base: $1" ;; esac
+base=$(git rev-parse --verify -q "$1^{commit}" 2>/dev/null) || unknown "unknown base: $1"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/review-needed.XXXXXX" 2>/dev/null) || unknown "no temporary folder"
+trap 'rm -rf "$work"' EXIT
+# Into files first: a failure of git is then seen, which it is not at the start of a pipe.
+# --no-renames lists a renamed file as one deleted and one added, so the old path takes part in the risk check.
+git diff --numstat -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=none "$base" -- > "$work/tracked" 2>/dev/null \
+  || unknown "git diff failed"
+git ls-files -z --others --exclude-standard > "$work/untracked" 2>/dev/null || unknown "git ls-files failed"
+
+patterns=()
+list=.claude/review-paths
+if [ -e "$list" ] || [ -L "$list" ]; then
+  [ -f "$list" ] && [ -r "$list" ] || unknown "cannot read $list"
+  while IFS= read -r p || [ -n "$p" ]; do
+    p=${p%$'\r'}
+    p=${p#"${p%%[![:space:]]*}"}; p=${p%"${p##*[![:space:]]}"}
+    case "$p" in ''|'#'*) continue ;; esac
+    p=${p#./}; p=${p#/}
+    # a folder: everything under it
+    case "$p" in */) p="$p*" ;; esac
+    patterns[${#patterns[@]}]=$p
+  done < "$list"
+fi
+
+total=0
+risk=""
+# seen <path> <lines>: one changed file
+seen() {
+  local i=0
+  while [ -z "$risk" ] && [ "$i" -lt "${#patterns[@]}" ]; do
+    # unquoted on purpose: the line of the list is a glob
+    case "$1" in ${patterns[$i]}) risk=$1 ;; esac
+    i=$((i + 1))
+  done
+  case "$1" in docs/*) return 0 ;; esac
+  case "${1##*/}" in *.md|CHANGELOG*) return 0 ;; esac
+  total=$((total + $2))
+}
+
+tab=$'\t'
+# one record: added <tab> deleted <tab> path. A binary file has "-" for both numbers.
+while IFS= read -r -d '' rec; do
+  added=${rec%%"$tab"*}; rec=${rec#*"$tab"}
+  deleted=${rec%%"$tab"*}; path=${rec#*"$tab"}
+  [ "$added" != - ] || added=0
+  [ "$deleted" != - ] || deleted=0
+  seen "$path" $((added + deleted))
+done < "$work/tracked"
+
+while IFS= read -r -d '' path; do
+  if [ -L "$path" ]; then
+    n=1
+  else
+    # a folder here is a repository of its own, whose files git does not list
+    [ -f "$path" ] && [ -r "$path" ] || unknown "cannot count the untracked path $path"
+    # git counts, so that a binary file and a last line without a newline are treated as in the tracked part.
+    # --no-index exits 1 when the two differ.
+    # "./", because git reads a file named "-" as stdin, which here is the list of files.
+    git diff --no-index --numstat --no-ext-diff --no-textconv -- /dev/null "./$path" > "$work/one" 2>/dev/null </dev/null
+    [ "$?" -le 1 ] || unknown "cannot count the untracked path $path"
+    # even an empty file gets a line, so no line means that git failed
+    IFS="$tab" read -r n _ < "$work/one" || unknown "cannot count the untracked path $path"
+    [ "$n" != - ] || n=0
+  fi
+  seen "$path" "$n"
+done < "$work/untracked"
+
+if [ -n "$risk" ]; then answer "yes (risk path: $risk)"
+elif [ "$total" -gt "$limit" ]; then answer "yes ($total lines, over $limit)"
+else answer "no ($total lines, no risk path)"
+fi
+exit 0
