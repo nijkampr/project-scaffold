@@ -52,7 +52,7 @@ git fetch -q origin && bash ~/.claude/lib/review-needed.sh "$(git merge-base ori
 git diff --name-only --no-renames "$(git merge-base origin/<base> HEAD)" HEAD
 ```
 
-Each PR is measured on its own, whatever `CLAUDE.md` says about counting unreviewed work across tickets. **No reviewer is due** only when all of these hold:
+Each PR is measured on its own, whatever `CLAUDE.md` says about `BASE`. **No reviewer is due** only when all of these hold:
 
 - the check says `review: no`,
 - the file list names nothing under `.github/`, `.claude/` or `docs/personas/`, and no `CLAUDE.md` or `AGENTS.md`: such a file can alter what judges the run, and the check never counts markdown,
