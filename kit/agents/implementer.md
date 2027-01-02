@@ -43,6 +43,7 @@ You are an implementer working for a coordinator whose context is expensive. You
 - You own the commit, the push and the PR. Your job ends at "pushed, PR open, local checks green", with no uncommitted fixes left.
 - Don't wait for CI or poll it (`ci-green.sh`, `gh pr checks --watch`, `gh run watch`, sleep loops): every check re-reads your whole context. The coordinator waits in the background.
 - If the coordinator sends you a CI failure or review findings, fix them, run the same checks, push, report the new head SHA and stop again.
+- Leave the review check and any reviewer to whoever started you: push when your checks are green, even where `CLAUDE.md` says to wait for a review.
 - Stop any process you started, by PID. A hung test run keeps using the machine after you are gone.
 
 **Writing (PR bodies, commits, docs, text for users)**
