@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: .claude/gate.sh [--ci-only] <pr-number> [expected-head-sha]   (run from the repo)
 # One look at a PR: is CI green on its head? It is required before the merge, and before the review too when the project
-# chose "review after CI is green". Pass the SHA the reviewer saw, and it fails when the PR has moved since.
+# chose "review after CI is green". Pass the SHA the reviewer saw (no reviewer due: the head the check ran on), and it fails when the PR has moved since.
 #
 # CI_CHECK: the name of the check that decides, for example  export CI_CHECK=all-checks
 #   Set it when the repo has one required summary check. Then only that check counts, and it has to be SUCCESS.
@@ -38,7 +38,7 @@
 #   the newest. Results: SUCCESS is green, SKIPPED and NEUTRAL are fine without CI_CHECK, everything else finished (also CANCELLED,
 #   TIMED_OUT and no result at all) is red. This is stricter than gh pr checks, which lets a cancelled check pass.
 #
-# CI_APPROVAL_LABEL: the name of a label that stands for an approval (the owner sets it, or the coordinator sets it after the review passed on the current head or the review check said no for it, as the project decides), for example  export CI_APPROVAL_LABEL=approved
+# CI_APPROVAL_LABEL: the name of a label that stands for an approval (the owner sets it, or the coordinator sets it after the review passed on the current head or when no reviewer is due for it, as the project decides), for example  export CI_APPROVAL_LABEL=approved
 #   Set it, and a PR whose CI is green still gets the verdict NOT_APPROVED (exit 1) unless the label is on the PR and was
 #   added after the current head was pushed. Only a green PR is looked at, with two more gh calls: the label events of the
 #   PR give when the label was last added, the push feed of the repository (the same server clock) gives when this head

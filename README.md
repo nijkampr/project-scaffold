@@ -86,7 +86,7 @@ One review at the end is enough. A review after every step costs a full extra pa
 
 1. Each ticket goes to an `implementer` in its own worktree. It writes tests first, opens a PR and stops.
 2. `ci-green.sh` waits for CI in the background, so no agent spends its context on polling.
-3. A fresh `reviewer` looks at the finished PR, by default while CI runs, when it is over 200 lines of code and tests or touches a listed path ([which PRs](docs/run-kit.md#which-pull-requests-get-a-review)). A smaller one gets no second reader.
+3. A fresh `reviewer` looks at the finished PR, by default while CI runs, when it is over 200 lines of code and tests, touches a listed path or a file that judges the run, such as `.github/` or `CLAUDE.md`, or cannot be measured ([which PRs](docs/run-kit.md#which-pull-requests-get-a-review)). Any other gets no second reader.
 4. `gate.sh` checks that CI is green on the head commit, the one the reviewer saw when there was a review. Then the main session merges, or hands the merge to you.
 
 The main session writes decisions and open work into the progress log by itself, and git and GitHub hold the rest, so the run survives a summarised conversation or a restart days later. [The run kit](docs/run-kit.md) walks through it. `gate.sh` is a check, not a lock: the rules on the default branch are set in GitHub, see [protect the default branch](docs/run-kit.md#protect-the-default-branch-in-github).

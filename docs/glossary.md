@@ -14,7 +14,7 @@ A separate Claude worker your main session starts for one task, also called a he
 
 ### Approval label
 
-A GitHub label such as `approved` that `gate.sh` requires when `CI_APPROVAL_LABEL` is set. The owner sets it, or the coordinator after the review passed on the current head or the review check said no for it. Builders and reviewers never add or remove it. With `CI_APPROVAL_ACTORS` the gate also checks which login added it. See [run kit](run-kit.md#the-ci-scripts).
+A GitHub label such as `approved` that `gate.sh` requires when `CI_APPROVAL_LABEL` is set. The owner sets it, or the coordinator after the review passed on the current head or when [no reviewer is due](run-kit.md#which-pull-requests-get-a-review) for it. Builders and reviewers never add or remove it. With `CI_APPROVAL_ACTORS` the gate also checks which login added it. See [run kit](run-kit.md#the-ci-scripts).
 
 ### Attribution
 
@@ -74,7 +74,7 @@ The few lines between two `---` lines at the top of an agent or skill file: its 
 
 ### Gate
 
-The check before the merge: `gate.sh` looks once and says whether CI is green on the head SHA the reviewer saw (every check, or only the one you name in `CI_CHECK`). It never merges. See [run kit](run-kit.md#the-ci-scripts).
+The check before the merge: `gate.sh` looks once and says whether CI is green on the head SHA you pass: the one the reviewer saw, or with no reviewer the head the check ran on (every check, or only the one you name in `CI_CHECK`). It never merges. See [run kit](run-kit.md#the-ci-scripts).
 
 ### Golden case
 
