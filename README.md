@@ -74,7 +74,7 @@ Start Claude Code in the repo, `cd ~/code/my-app && claude`, and say:
 
 ## How you work with it
 
-**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. Before Claude reports work finished or merges its own pull request, it starts a `reviewer` itself when the change that no review in this session has seen is over 200 lines of code and tests or touches a path you listed in `.claude/review-paths`. For a smaller change, ask for one review:
+**Normal work.** Talk to Claude in the repo. It looks up small things itself and hands big reading to `scout` or `analyst`. Before a change goes out (a push, pull request, merge, release or deploy), or when you say the work is done or ask whether it is ready, Claude starts a `reviewer` itself if the change that no review in this session has seen is over 200 lines of code and tests or touches a path you listed in `.claude/review-paths`. A finished ticket that does not go out yet gets no review, and Claude reports it as not reviewed yet. For a smaller change, ask for one review:
 
 > Review this change with the reviewer agent.
 
