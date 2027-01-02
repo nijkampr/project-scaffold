@@ -50,29 +50,49 @@ This is why Claude reads the ADRs before it writes the handoff: the list in the 
 
 ## Who does what
 
-- **Coordinator** (the main session): plans, starts builders, runs `ci-green.sh` in the background, runs `gate.sh`, starts reviewers, merges if you allow it, keeps the progress log and posts every update on the tickets.
+- **Coordinator** (the main session): plans, starts builders, runs `ci-green.sh` in the background, runs `gate.sh`, runs the review check on each PR, starts reviewers, merges if you allow it, keeps the progress log and posts every update on the tickets.
 - **Builders** (`implementer`): one ticket each, in its own **worktree**, following `builder-rules.md`. They stop at "pushed, PR open, local checks green" and report to the coordinator: PR number, [head SHA](glossary.md#head-sha), test result, anything unfinished. They do not edit the progress log (a question for you goes to the coordinator, who writes it there), wait for CI, merge or post on tickets.
-- **Reviewer** (`reviewer`): once per PR, on the finished change, fresh every round. It starts in parallel with CI, unless the owner wrote something else on the `Review starts` line of the handoff. It runs the code in a scratch copy from the first round (see [daily use](daily-use.md#one-review-at-the-end)) and marks each verdict `executed` or `read only`.
+- **Reviewer** (`reviewer`): on every PR for which [a reviewer is due](#which-pull-requests-get-a-review), once on the finished change, fresh every round. It starts in parallel with CI, unless the owner wrote something else on the `Review starts` line of the handoff. It runs the code in a scratch copy from the first round (see [daily use](daily-use.md#one-review-at-the-end)) and marks each verdict `executed` or `read only`.
 - **Readers** (`scout`, `analyst`): when the material is big and only the conclusion matters.
 
 A worktree is a second checkout of the repo in another folder (`git worktree add`). Builders each get one, so they do not overwrite each other. `builder-rules.md` puts them outside the repo, for example `../wt-<ticket>`.
 
 **The progress log.** From the moment the run starts, the coordinator keeps the log by itself. It holds only what git, GitHub and the tickets cannot tell a fresh session: a question for you, a decision and why, work left open, and which head passed review. It is not a status board: PR, head, CI result and merge are on GitHub. Builders report to the coordinator and never edit it. Their worktree has its own copy, so an edit there would land in their PR and collide with the other builders.
 
+## Which pull requests get a review
+
+Not every one. For each pull request the coordinator runs [the review check](reference.md#the-review-check) and lists the files, in the PR's worktree, at the head the builder reported and with nothing uncommitted. `<base>` is the branch the PR targets, and the merge base is the commit the PR branch started from on it:
+
+```bash
+git fetch -q origin && bash ~/.claude/lib/review-needed.sh "$(git merge-base origin/<base> HEAD)"
+git diff --name-only --no-renames "$(git merge-base origin/<base> HEAD)" HEAD
+```
+
+**No reviewer is due** only when all of these hold:
+
+- the check says `review: no`. It says yes above 200 changed lines of code and tests, on a path listed in `.claude/review-paths`, and when the change cannot be measured,
+- the file list names nothing under `.github/`, `.claude/` or `docs/personas/`, and no `CLAUDE.md` or `AGENTS.md`. Those files can alter what judges the run, and the check never counts markdown,
+- the PR had no reviewer yet. A PR that had one gets a new reviewer for every new head: a fix for a finding that blocked (the reviewer is told the finding), a red CI, a merge of the base branch,
+- the `Reviewed PRs` line of the handoff does not say "every PR".
+
+In every other case a fresh `reviewer` reviews the PR. When no reviewer is due, the PR still needs green CI and `gate.sh` on that head SHA before the merge, and the coordinator writes "not reviewed" with the script's reason in the progress log and on the ticket. A PR that had no reviewer and gets a new head is checked again. Without the script the coordinator decides by hand with the same rule.
+
+**What you give up.** A small change in an unattended run is merged on green CI without a second reader. The check counts lines and matches paths, so it cannot tell that ten lines are dangerous, and it measures each PR on its own, so several small PRs are never added up. Markdown is not counted, so a large rewrite of a design or a doc outside the files listed above gets no reviewer. List the folders that matter in `.claude/review-paths`. To have every PR reviewed, write "every PR" on the `Reviewed PRs` line of the handoff.
+
 ## The loop
 
-The figure shows one round on one pull request. The reviewer starts at once, in parallel with CI.
+The figure shows one round on one pull request for which a reviewer is due. The reviewer starts at once, in parallel with CI.
 
 <p align="center">
-  <img src="assets/run-kit-review.svg" width="940" alt="You tell the coordinator to read the handoff and execute it. The coordinator sends the implementer a ticket, a worktree and the builder rules. The implementer pushes and opens the PR and returns the PR number and head SHA. Then, by default, two things happen at the same time: the coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head, and a fresh reviewer gets the diff and the personas and returns a verdict per persona. If the handoff says review after CI is green, the reviewer starts after the green result. Only if CI went red or a finding blocks, the implementer fixes it and pushes, CI runs again and a new reviewer looks at the new head. Then the coordinator runs gate.sh with the PR and the SHA, CI answers exit 0 with the same head, and the coordinator hands the merge to you, or merges itself if allowed.">
+  <img src="assets/run-kit-review.svg" width="940" alt="You tell the coordinator to read the handoff and execute it. The coordinator sends the implementer a ticket, a worktree and the builder rules. The implementer pushes and opens the PR and returns the PR number and head SHA. The coordinator runs the review check, which answers yes or no. Then, by default, two things happen at the same time: the coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head, and, when a reviewer is due, a fresh reviewer gets the diff and the personas and returns a verdict per persona. When none is due, no reviewer starts. If the handoff says review after CI is green, the reviewer starts after the green result. Only if CI went red or a finding blocks, the implementer fixes it and pushes, CI runs again and a new reviewer looks at the new head, or, for a PR that had no review, the check runs again. Then the coordinator runs gate.sh with the PR and the SHA, CI answers exit 0 with the same head, and the coordinator hands the merge to you, or merges itself if allowed.">
 </p>
 
 1. The coordinator gives a ticket to an `implementer` with the worktree path and `.claude/builder-rules.md`.
 2. The builder works tests first, pushes, opens the PR and reports the PR number and head SHA.
 3. The coordinator starts `.claude/ci-green.sh <pr> <pushed sha>` in the background and carries on with something else.
-4. The coordinator starts one fresh `reviewer` with the diff, the ticket and one to three personas. That happens at once, in parallel with CI. If the owner wrote "after CI is green" in the handoff, it waits for `ci-green.sh` to report green on that head.
+4. The coordinator runs [the review check](#which-pull-requests-get-a-review). When a reviewer is due it starts one fresh `reviewer` with the diff, the ticket and one to three personas. That happens at once, in parallel with CI. If the owner wrote "after CI is green" in the handoff, it waits for `ci-green.sh` to report green on that head.
 5. If the reviewer finds something that blocks, or CI goes red, the builder fixes it, pushes, and CI runs again on the new head. A **new** reviewer looks at the new head. After two review rounds in a row that end in "fix needed", the coordinator hands the next fix to a fresh builder, briefed from the progress log and the review findings, because the first builder's context is large by then.
-6. Before the merge the coordinator runs `gate.sh <pr> <sha the reviewer saw>`. It fails when CI is not green or the PR moved since the review. Run it from [the gate worktree](#the-gate-worktree), not from the PR's branch.
+6. Before the merge the coordinator runs `gate.sh <pr> <sha the reviewer saw>`. When no reviewer is due, that SHA is the head the check ran on, here and in the merge. It fails when CI is not green or the PR moved since the review. Run it from [the gate worktree](#the-gate-worktree), not from the PR's branch.
 7. Read the PR text with `.claude/pr-text-check.sh <pr>`: it fails on pasted tool output, a Claude sign-off or an empty description, see [the PR text check](#the-pr-text-check).
 8. Merge:
 
@@ -88,9 +108,9 @@ Replace `--squash` with the merge method your repo uses.
 
 **If you limit the reviewer.** If you tell a reviewer not to run things (the test suite, say, because something else is using the machine), it says so at the top of its verdict and marks the lenses it could not run `read only`. A pass like that means less. The coordinator makes up for it: a later round, before the merge, where a reviewer runs the change in a scratch copy.
 
-**Review runs in parallel with CI.** That saves the CI wait on every round. It costs one wasted review when CI goes red, because the fix is a new head and needs a new reviewer. An owner who wants the reviewer to wait writes "after CI is green" on the `Review starts` line (the coordinator acts on it, `gate.sh` does not). Claude asks for the usual CI time when it writes the handoff, for the `Usual CI time` line, which the wait for CI and the time budget use. The merge rule is the same either way: `gate.sh` checks CI and the head SHA (and the label, when you set one), and the merge uses `--match-head-commit`. That a review passed on that SHA is the coordinator's entry in the progress log, or the label: the gate does not know. In a run every PR is reviewed, whatever `CLAUDE.md` says about small changes.
+**Review runs in parallel with CI.** That saves the CI wait on every round. It costs one wasted review when CI goes red, because the fix is a new head and needs a new reviewer. An owner who wants the reviewer to wait writes "after CI is green" on the `Review starts` line (the coordinator acts on it, `gate.sh` does not). Claude asks for the usual CI time when it writes the handoff, for the `Usual CI time` line, which the wait for CI and the time budget use. The merge rule is the same either way: `gate.sh` checks CI and the head SHA (and the label, when you set one), and the merge uses `--match-head-commit`. That a review passed on that SHA is the coordinator's entry in the progress log, or the label: the gate does not know. For a PR with no reviewer due, the entry says "not reviewed" and why.
 
-`--match-head-commit` makes GitHub refuse the merge if a new commit arrived after the check, so the guard holds even in the seconds between the two commands. The handoff says who may merge: you only, or the coordinator once the review passed.
+`--match-head-commit` makes GitHub refuse the merge if a new commit arrived after the check, so the guard holds even in the seconds between the two commands. The handoff says who may merge: you only, or the coordinator once the review passed on the head or no reviewer is due.
 
 ## One PR, start to merge
 
@@ -102,7 +122,7 @@ One pull request, from the request to the merge, with what the scripts print. Th
 Progress log: PROGRESS-search.md
 Goal: notes can be searched by title and body.
 Review starts: in parallel with CI. Usual CI time: 6 minutes.
-Who may merge: the coordinator when the review passed.
+Who may merge: the coordinator when the review passed on the head or no reviewer is due.
 Open work: 1. search-api   2. search-ui (needs 1)
 ```
 
@@ -110,13 +130,13 @@ Open work: 1. search-api   2. search-ui (needs 1)
 
 > PR 12, head 4f2a9c1d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39. 41 tests, all green locally. Not done: the empty query returns every note, the ticket does not say what it should do.
 
-**3. The coordinator waits for CI in the background and starts the review at once.** It passes the SHA it was given:
+**3. The coordinator waits for CI in the background, runs the review check and starts the review at once.** It passes `ci-green.sh` the SHA it was given:
 
 ```bash
 .claude/ci-green.sh 12 4f2a9c1 > "$TMPDIR/ci-12.log" 2>&1 &
 ```
 
-Then it starts one fresh `reviewer` on the diff, the ticket and two personas. The builder left a question, so the progress log gets one line:
+The review check, run in the builder's worktree, prints `review: yes (312 lines, over 200)`, so it starts one fresh `reviewer` on the diff, the ticket and two personas. With no reviewer due, there would be no step 5: the log would say "not reviewed" with the reason, and the gate would get the head the check ran on. The builder left a question, so the progress log gets one line:
 
 ```markdown
 ## Blocked / needs the owner
@@ -136,7 +156,7 @@ Exit 0 means CI is green on that head. It does not mean the PR may merge.
 
 **5. The reviewer answers** with a verdict per persona, see [the sample verdict](daily-use.md#one-review-at-the-end). Both pass, and the coordinator appends one line to the log: review round 1 passed on 4f2a9c1. If one had said "fix needed", the builder would fix and push, the head would change, CI would run again and a new reviewer would look at the new head.
 
-**6. The gate, from the gate worktree.** The coordinator passes the SHA the reviewer saw. The answer is one line, wrapped here:
+**6. The gate, from the gate worktree.** The coordinator passes the SHA the reviewer saw, or with no reviewer due, the head the check ran on. The answer is one line, wrapped here:
 
 ```text
 $ cd ../gate-wt && .claude/gate.sh 12 4f2a9c1
@@ -164,7 +184,7 @@ The coordinator writes the merge SHA in the log, sets `search-api` to done, and 
   "ci_check":null,"ci_approval_label":null}
 ```
 
-`RED` lists the checks that failed in `not_green`: the builder fixes them. `HEAD_MOVED` means a commit arrived after the review: the review belongs to the old head, so a new reviewer looks at the new one.
+`RED` lists the checks that failed in `not_green`: the builder fixes them. `HEAD_MOVED` means a commit arrived after the review or the check. A review belongs to its head, so a new reviewer looks at the new one. A PR that had no review is checked again.
 
 ## The CI scripts
 
@@ -172,7 +192,7 @@ Builders and reviewers never poll CI: every poll re-reads their whole context. O
 
 **`ci-green.sh <pr> [expected-head-sha]` waits.** It asks `gate.sh` every 30 seconds, for two hours at most, until CI is finished, and prints `RESULT <pr> <verdict> <gate output>`. Start it in the background, with the output in your temp folder so it does not land in the worktree: `.claude/ci-green.sh 12 abc1234 > "$TMPDIR/ci-12.log" 2>&1 &`. Right after a push pass the SHA you pushed (7 to 40 hex characters), because GitHub can still show the previous head for a moment. It only asks `gate.sh --ci-only`, which skips the approval label: exit 0 means "CI is green", never "may merge". The intervals, the limits and every other rule of the two scripts (exit codes, how a label goes stale, the Sonar line) are in [rule by rule](#the-ci-scripts-rule-by-rule), further down this page.
 
-**`gate.sh <pr> [expected-head-sha]` looks once** and prints one line of JSON: `verdict`, `head`, `merge` (printed, not judged) and `not_green`. It is the call before the merge. Pass the SHA the reviewer saw and it fails when the PR has moved. The PR has to be a number, or both scripts stop with exit 2 before `gh` is called. Only `--help` is different: both print the usage and exit 0.
+**`gate.sh <pr> [expected-head-sha]` looks once** and prints one line of JSON: `verdict`, `head`, `merge` (printed, not judged) and `not_green`. It is the call before the merge. Pass the SHA the reviewer saw (with no reviewer due, the head the check ran on) and it fails when the PR has moved. The PR has to be a number, or both scripts stop with exit 2 before `gh` is called. Only `--help` is different: both print the usage and exit 0.
 
 | Verdict | `gate.sh` exit | Means |
 |---|---|---|
@@ -195,7 +215,7 @@ The figure shows that order as a flow, with the output of `gate.sh` for four of 
 
 **`CI_CHECK`.** If your repo has one required [summary check](glossary.md#summary-check), set `CI_CHECK` to its name, for example `export CI_CHECK=all-checks`. Then only that check counts. Without it every check counts, and a builder can turn the gate green by removing the failing job, because a deleted check is not there to fail. For every run in which agents open the PRs, set it, and review changes to workflows. `gate.conf` ships with the line commented out, because only you know the name, and `new-project.sh --run` says so at the end. Builders are told never to edit a workflow file or a gate file unless the ticket asks for it, and the reviewers block a diff that does. A summary check registers last, so `ci-green.sh` does not run the grace clock while any other check on the head is still pending. Defaults for both settings live in `.claude/gate.conf`, see the [reference](reference.md#ci_check-and-ci_approval_label).
 
-**`CI_APPROVAL_LABEL`.** The handoff says who may merge. To have the gate enforce it, export `CI_APPROVAL_LABEL` (for example `approved`). The owner sets the label when satisfied, or the coordinator sets it after the review passed on the current head, if the owner says so. The handoff has an "Approval label set by" line that says which. Builders and reviewers never add or remove the approval label: they use the same `gh` login as the coordinator, so the gate cannot tell who set it. A label only counts when it was added after the last push, so after a push it has to come off and go on again, because adding a label that is already there makes no new label event: `gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`. If the owner sets the label, the coordinator never runs these two commands: on NOT_APPROVED it stops and asks the owner. If the coordinator sets it, it runs them after a reviewer passed the new head. When the gate cannot tell (a fork, a failed call) it fails closed with `unknown`.
+**`CI_APPROVAL_LABEL`.** The handoff says who may merge. To have the gate enforce it, export `CI_APPROVAL_LABEL` (for example `approved`). The owner sets the label when satisfied, or the coordinator sets it after the review passed on the current head, or when no reviewer is due for it, if the owner says so. The handoff has an "Approval label set by" line that says which. Builders and reviewers never add or remove the approval label: they use the same `gh` login as the coordinator, so the gate cannot tell who set it. A label only counts when it was added after the last push, so after a push it has to come off and go on again, because adding a label that is already there makes no new label event: `gh pr edit <pr> --remove-label <label>`, then `gh pr edit <pr> --add-label <label>`. If the owner sets the label, the coordinator never runs these two commands: on NOT_APPROVED it stops and asks the owner. If the coordinator sets it, it runs them after a reviewer passed the new head, or when no reviewer is due for it. When the gate cannot tell (a fork, a failed call) it fails closed with `unknown`.
 
 **What the gate can know about who set the label, and what it cannot.** GitHub's label event carries the login that added the label, and the gate puts it in `labeled_by` (`null` when the event has none). By default it does not look at it: the label is a convention, and a bot, a workflow, `gh pr create --label approved` and anyone with triage rights all pass, because their label event is newer than the push. Set `CI_APPROVAL_ACTORS=owner,coordinator` (environment or `gate.conf`) and the newest label event has to come from one of those logins, compared without regard to case, or the state is `unknown` and the verdict `NOT_APPROVED`. What it still cannot know: a login is not a person. When the owner, the coordinator and the builders share one `gh` login, which is how the run kit works by default, a builder that labels the PR looks the same as the owner. The list only separates people and bots that have their own login. For a real control, give builders a login of their own and list just the owner's, or use GitHub's branch protection and required reviews.
 
@@ -272,7 +292,7 @@ Nothing in the kit stops a push to the default branch or a merge on red CI. **`g
 
 What it says, rule by rule:
 
-- **A pull request is required, with 0 approvals.** Nobody pushes to `main`. A solo owner cannot approve their own PR, so a required approval would block every merge. The review is the fresh reviewer plus the gate. With a team, see [approval label and required reviews](#approval-label-and-required-reviews).
+- **A pull request is required, with 0 approvals.** Nobody pushes to `main`. A solo owner cannot approve their own PR, so a required approval would block every merge. The gate stands in, with a fresh reviewer wherever [one is due](#which-pull-requests-get-a-review). With a team, see [approval label and required reviews](#approval-label-and-required-reviews).
 - **Squash only.** One commit per PR on `main`, and the CHANGELOG line can name it.
 - **One required check, with the branch up to date.** The name is the same as `CI_CHECK`, see below.
 - **No force push and no deletion** of the branch.

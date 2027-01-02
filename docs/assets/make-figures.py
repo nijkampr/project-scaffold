@@ -715,6 +715,12 @@ def fig_run_sequence():
     msg("Coordinator", "Implementer", "Ticket, worktree, builder rules")
     msg("Implementer", "CI", "Push, open the PR")
     msg("Implementer", "Coordinator", "PR number and head SHA", True)
+    # the check is a step of its own: it says whether a reviewer is due
+    cy = y[0] - step + 16
+    cx, cwid = X["Coordinator"], 250
+    parts.append(f'<rect x="{cx - cwid / 2:g}" y="{cy}" width="{cwid}" height="28" rx="4" fill="#1F2125" stroke="#3A3D43"/>'
+                 f'<text x="{cx}" y="{cy + 18.5}" text-anchor="middle">review check: yes or no</text>')
+    y[0] += 44
     # par: the default is a fresh reviewer at once, while CI runs
     ptop = y[0] - step + 20
     y[0] = ptop + 52
@@ -722,11 +728,14 @@ def fig_run_sequence():
     msg("CI", "Coordinator", "RESULT GREEN on that head", True)
     divy = y[0] - step + 24
     parts.append(f'<line x1="{fx1}" y1="{divy}" x2="{fx2}" y2="{divy}" stroke="#3A3D43" stroke-dasharray="5 4"/>')
-    y[0] = divy + 36
+    rtop = divy + 10
+    y[0] = rtop + 52
     msg("Coordinator", "Reviewer", "Fresh reviewer, diff, personas")
     msg("Reviewer", "Coordinator", "Verdict per persona", True)
-    pbot = y[0] - step + 24
-    parts.append(frame(fx1, ptop, fx2, pbot, "par", "default: the reviewer starts while CI runs"))
+    rbot = y[0] - step + 20
+    parts.append(frame(fx1 + 8, rtop, fx2 - 8, rbot, "opt", "a reviewer is due"))
+    pbot = rbot + 10
+    parts.append(frame(fx1, ptop, fx2, pbot, "par", "by default both start at once"))
     # opt: only when something is wrong
     otop = pbot + 20
     y[0] = otop + 52
@@ -735,7 +744,7 @@ def fig_run_sequence():
     ny = y[0] - step + 24
     nx, nw = X["Coordinator"] - 15, X["Reviewer"] - X["Coordinator"] + 30
     parts.append(f'<rect x="{nx}" y="{ny}" width="{nw}" height="28" rx="4" fill="#26241C" stroke="#E0B35A"/>'
-                 f'<text x="{nx + nw / 2:g}" y="{ny + 18.5}" text-anchor="middle">CI again, then a new reviewer on the new head</text>')
+                 f'<text x="{nx + nw / 2:g}" y="{ny + 18.5}" text-anchor="middle">CI again, then a new reviewer, or the check again</text>')
     obot = ny + 28 + 12
     parts.append(frame(fx1, otop, fx2, obot, "opt", "CI went red, or a finding blocks"))
     y[0] = obot + 36
@@ -750,11 +759,12 @@ def fig_run_sequence():
     return diagram(
         h, "Builder, reviewer, CI and gate on one pull request",
         "You tell the coordinator to read the handoff and execute it. The coordinator sends the implementer a ticket, a worktree and "
-        "the builder rules. The implementer pushes and opens the PR and returns the PR number and head SHA. Then, by default, two things "
-        "happen at the same time: the coordinator runs ci-green.sh in the background and CI answers RESULT GREEN on that head, and a "
-        "fresh reviewer gets the diff and the personas and returns a verdict per persona. If the handoff says review after CI is green, "
+        "the builder rules. The implementer pushes and opens the PR and returns the PR number and head SHA. The coordinator runs the review "
+        "check, which answers yes or no. Then, by default, two things happen at the same time: the coordinator runs ci-green.sh in the "
+        "background and CI answers RESULT GREEN on that head, and, when a reviewer is due, a fresh reviewer gets the diff and the "
+        "personas and returns a verdict per persona. When none is due, no reviewer starts. If the handoff says review after CI is green, "
         "the reviewer starts after the green result. Only if CI went red or a finding blocks, the implementer fixes it and pushes, CI "
-        "runs again and a new reviewer looks at the new head. Then the coordinator runs gate.sh with the PR and the SHA, CI answers "
+        "runs again and a new reviewer looks at the new head, or, for a PR that had no review, the check runs again. Then the coordinator runs gate.sh with the PR and the SHA, CI answers "
         "exit 0 with the same head, and the coordinator hands the merge to you, or merges itself if allowed.",
         body)
 
