@@ -634,7 +634,8 @@ class Moved(Base):
         shutil.copytree(os.path.join(KEPT, "folder"), self.folder)
         with open(os.path.join(KEPT, "shown.json"), encoding="utf-8") as handle:
             before = json.load(handle)
-        self.portal.lines = {(bank, date): lines for bank, date, lines in before["lines"]}
+        # copies: a line the portal gets from here on must not count as one the older code was given
+        self.portal.lines = {(bank, date): list(lines) for bank, date, lines in before["lines"]}
         self.portal.count = before["count"]
         self.settings = before["settings"]
         self.set_today(dt.date.fromisoformat(before["today"]))

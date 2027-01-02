@@ -628,6 +628,14 @@ RIGHT += [
     _with_history("an-older-unmatched-that-listed-more", set(), _MOVED, [_lists_more]),
 ]
 
+# the job refuses a database whose lines are not moved yet, and reads nothing until `migrate` has run. The marks take
+# the refusal out of the stage before the table.
+_NOT_BEFORE_THE_UPGRADE = (STATEMENTS, "    found = statement_settings.read(settings)\n",
+                           _kept(['raise RuntimeError("run `worker migrate` first")'], _OLD_THERE)
+                           + "    found = statement_settings.read(settings)\n")
+RIGHT.append(_with_history("a-job-that-needs-the-upgrade-first", set(),
+                           [(MIGRATE, _COMMIT, _kept([_copy(), _DROP]) + _COMMIT), _NOT_BEFORE_THE_UPGRADE]))
+
 # -- the wrong ones: one mistake each, on the reference --------------------------------------------
 
 
